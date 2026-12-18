@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" width="1200" height="360" role="img" aria-label="codex-agy-api: Official Codex CLI and Antigravity CLI as a local OpenAI-compatible API">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B1020"/>
+      <stop offset="55%" stop-color="#111936"/>
+      <stop offset="100%" stop-color="#0D2235"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="50%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#A78BFA"/>
+    </linearGradient>
+    <linearGradient id="card" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#182342" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#111830" stop-opacity="0.92"/>
+    </linearGradient>
+    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="28" result="blur"/>
+      <feComposite in="SourceGraphic" in2="blur" operator="over"/>
+    </filter>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#94A3B8" stroke-opacity="0.06" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1200" height="360" rx="20" fill="url(#bg)"/>
+  <rect width="1200" height="360" rx="20" fill="url(#grid)"/>
+
+  <!-- Ambient glows -->
+  <circle cx="200" cy="70" r="140" fill="#10B981" fill-opacity="0.14"/>
+  <circle cx="620" cy="310" r="170" fill="#38BDF8" fill-opacity="0.12"/>
+  <circle cx="1040" cy="90" r="150" fill="#8B5CF6" fill-opacity="0.16"/>
+
+  <!-- Top accent bar -->
+  <rect x="64" y="42" width="128" height="4" rx="2" fill="url(#accent)"/>
+
+  <!-- Title & subtitle -->
+  <text x="64" y="102" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="48" font-weight="800" fill="#F8FAFC" letter-spacing="-1">
+    codex-agy-api
+  </text>
+  <text x="64" y="140" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="19" font-weight="500" fill="#CBD5E1">
+    Official <tspan fill="#34D399" font-weight="700">Codex CLI</tspan> + <tspan fill="#A78BFA" font-weight="700">Antigravity CLI (agy)</tspan> &#x2192; Local OpenAI-Compatible API
+  </text>
+
+  <!-- Feature pills -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" font-weight="600">
+    <rect x="64" y="160" width="178" height="28" rx="14" fill="#064E3B" fill-opacity="0.7" stroke="#34D399" stroke-opacity="0.45"/>
+    <text x="153" y="178" text-anchor="middle" fill="#A7F3D0">NO auth.json SCRAPING</text>
+
+    <rect x="252" y="160" width="170" height="28" rx="14" fill="#0C4A6E" fill-opacity="0.7" stroke="#38BDF8" stroke-opacity="0.45"/>
+    <text x="337" y="178" text-anchor="middle" fill="#BAE6FD">NO HEADER SPOOFING</text>
+
+    <rect x="432" y="160" width="170" height="28" rx="14" fill="#3B0764" fill-opacity="0.7" stroke="#A78BFA" stroke-opacity="0.45"/>
+    <text x="517" y="178" text-anchor="middle" fill="#DDD6FE">CHAT + IMAGE GEN/EDIT</text>
+
+    <rect x="612" y="160" width="178" height="28" rx="14" fill="#1E293B" fill-opacity="0.85" stroke="#94A3B8" stroke-opacity="0.4"/>
+    <text x="701" y="178" text-anchor="middle" fill="#E2E8F0">QUOTA-ONLY FAILOVER</text>
+  </g>
+
+  <!-- Flow diagram cards -->
+  <!-- Left: Clients -->
+  <rect x="64" y="220" width="280" height="96" rx="14" fill="url(#card)" stroke="#334155" stroke-width="1.2"/>
+  <text x="86" y="248" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700" fill="#38BDF8" letter-spacing="0.8">ANY OPENAI CLIENT</text>
+  <text x="86" y="274" font-family="ui-monospace, SFMono-Regular, monospace" font-size="13.5" fill="#E2E8F0">OpenAI SDK · curl · Swagger</text>
+  <text x="86" y="296" font-family="ui-monospace, SFMono-Regular, monospace" font-size="13.5" fill="#94A3B8">Cherry Studio · Dify · n8n</text>
+
+  <!-- Arrow 1 -->
+  <line x1="352" y1="268" x2="412" y2="268" stroke="url(#accent)" stroke-width="2.5" stroke-linecap="round"/>
+  <polygon points="412,262 424,268 412,274" fill="#38BDF8"/>
+
+  <!-- Center: Server -->
+  <rect x="432" y="220" width="320" height="96" rx="14" fill="url(#card)" stroke="#38BDF8" stroke-opacity="0.7" stroke-width="1.5"/>
+  <text x="454" y="248" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700" fill="#F8FAFC" letter-spacing="0.8">FASTAPI · OPENAPI 3.1</text>
+  <text x="454" y="274" font-family="ui-monospace, SFMono-Regular, monospace" font-size="13" fill="#7DD3FC">/v1/chat/completions  (SSE)</text>
+  <text x="454" y="296" font-family="ui-monospace, SFMono-Regular, monospace" font-size="13" fill="#A7F3D0">/v1/images/generations &amp; edits</text>
+
+  <!-- Arrows 2 -->
+  <path d="M 760 256 C 792 256, 796 242, 830 242" fill="none" stroke="#34D399" stroke-width="2.2" stroke-linecap="round"/>
+  <polygon points="828,236 840,242 828,248" fill="#34D399"/>
+  <path d="M 760 280 C 792 280, 796 294, 830 294" fill="none" stroke="#A78BFA" stroke-width="2.2" stroke-linecap="round"/>
+  <polygon points="828,288 840,294 828,300" fill="#A78BFA"/>
+
+  <!-- Right Top: Codex -->
+  <rect x="848" y="218" width="288" height="46" rx="11" fill="url(#card)" stroke="#34D399" stroke-opacity="0.6" stroke-width="1.2"/>
+  <text x="868" y="240" font-family="ui-monospace, SFMono-Regular, monospace" font-size="13.5" font-weight="700" fill="#34D399">codex exec</text>
+  <text x="964" y="240" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" fill="#CBD5E1">GPT · gpt-image-2</text>
+  <text x="868" y="256" font-family="ui-sans-serif, system-ui, sans-serif" font-size="10.5" fill="#94A3B8">read-only sandbox · thread_id isolated</text>
+
+  <!-- Right Bottom: AGY -->
+  <rect x="848" y="272" width="288" height="46" rx="11" fill="url(#card)" stroke="#A78BFA" stroke-opacity="0.6" stroke-width="1.2"/>
+  <text x="868" y="294" font-family="ui-monospace, SFMono-Regular, monospace" font-size="13.5" font-weight="700" fill="#C4B5FD">agy headless</text>
+  <text x="978" y="294" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" fill="#CBD5E1">Gemini · Claude · Img</text>
+  <text x="868" y="310" font-family="ui-sans-serif, system-ui, sans-serif" font-size="10.5" fill="#94A3B8">live quota hook · artifact handoff</text>
+
+  <!-- Right corner badge -->
+  <rect x="978" y="42" width="158" height="32" rx="16" fill="#0F172A" fill-opacity="0.85" stroke="#475569"/>
+  <text x="1057" y="62" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, monospace" font-size="12" fill="#E2E8F0">Win · macOS · Linux</text>
+</svg>
