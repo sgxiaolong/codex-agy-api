@@ -1,4 +1,4 @@
-"""Unit tests for routing, quota-only failover, cooldown persistence, and queue limits."""
+"""Unit tests for routing, provider isolation, cooldown persistence, and queue limits."""
 from __future__ import annotations
 
 import threading
@@ -52,39 +52,27 @@ class _FakeProvider:
 
 
 class RouterFailoverTests(unittest.TestCase):
-    def test_resolve_plan_rules(self) -> None:
-        settings = Settings(state_dir=None)
-        router = ProviderRouter(settings, codex=_FakeProvider("codex"), agy=_FakeProvider("agy"))
-        self.assertEqual(router.resolve_plan("text", model="auto"), [("codex", ""), ("agy", "")])
-        self.assertEqual(router.resolve_plan("image", model="gpt-image-2")[0][0], "codex")
-        self.assertEqual(router.resolve_plan("text", model="agy/gemini-4-neon-high"), [("agy", "gemini-4-neon-high")])
-        self.assertEqual(
-            router.resolve_plan("text", model="gemini-4-neon-high"),
-            [("agy", "gemini-4-neon-high"), ("codex", "")],
-        )
+    def test_model_is_resolved_within_channel(self) -> None:
+        router = ProviderRouter(Settings(state_dir=None), codex=_FakeProvider("codex"), agy=_FakeProvider("agy"))
+        self.assertEqual(router.resolve_model("codex", "text", "auto"), "")
+        self.assertEqual(router.resolve_model("agy", "image", "gpt-image-2"), "")
+        self.assertEqual(router.resolve_model("agy", "text", "agy/gemini-4-neon-high"), "gemini-4-neon-high")
         with self.assertRaises(BadRequestError):
-            router.resolve_plan("text", model="agy/gemini", priority_override=("codex", "agy"))
+            router.resolve_model("codex", "text", "agy/gemini")
 
-    def test_quota_only_failover_and_cooldown_expiry(self) -> None:
+    def test_quota_isolation_and_cooldown_expiry(self) -> None:
         now = {"t": 1000.0}
         codex = _FakeProvider("codex", chat_error=ProviderQuotaExceededError("limit", retry_after_seconds=60))
         agy = _FakeProvider("agy")
         router = ProviderRouter(Settings(state_dir=None), codex=codex, agy=agy, clock=lambda: now["t"])
-
-        first = router.chat(messages=(ChatMessage("user", "hi"),))
-        self.assertEqual(first.provider, "agy")
+        for _ in range(2):
+            with self.assertRaises(ProviderQuotaExceededError):
+                router.chat(provider="codex", messages=(ChatMessage("user", "hi"),))
         self.assertEqual(len(codex.calls), 1)
-
-        # 冷却期内跳过 codex
-        second = router.chat(messages=(ChatMessage("user", "hi"),))
-        self.assertEqual(second.provider, "agy")
-        self.assertEqual(len(codex.calls), 1)
-        self.assertEqual(second.attempts[0]["status"], "cooldown_skipped")
-
-        # 冷却期满恢复尝试
+        self.assertEqual(agy.calls, [])
         now["t"] += 61.0
         codex.chat_error = None
-        third = router.chat(messages=(ChatMessage("user", "hi"),))
+        third = router.chat(provider="codex", messages=(ChatMessage("user", "hi"),))
         self.assertEqual(third.provider, "codex")
 
     def test_non_quota_error_does_not_failover(self) -> None:
@@ -92,31 +80,57 @@ class RouterFailoverTests(unittest.TestCase):
         agy = _FakeProvider("agy")
         router = ProviderRouter(Settings(state_dir=None), codex=codex, agy=agy)
         with self.assertRaises(ProviderTimeoutError):
-            router.chat(messages=(ChatMessage("user", "hi"),))
+            router.chat(provider="codex", messages=(ChatMessage("user", "hi"),))
         self.assertEqual(agy.calls, [])
 
-    def test_stream_failover_before_first_chunk(self) -> None:
+    def test_stream_quota_before_first_chunk(self) -> None:
         codex = _FakeProvider("codex", chat_error=ProviderQuotaExceededError("limit"))
         agy = _FakeProvider("agy")
         router = ProviderRouter(Settings(state_dir=None), codex=codex, agy=agy)
-        handle = router.stream_chat(messages=(ChatMessage("user", "hi"),))
-        self.assertEqual(handle.provider, "agy")
-        self.assertEqual(list(handle.chunks), ["chunk-agy"])
-        self.assertEqual(router.text_gate.stats()["active"], 0)
+        with self.assertRaises(ProviderQuotaExceededError):
+            router.stream_chat(provider="codex", messages=(ChatMessage("user", "hi"),))
+        self.assertEqual(agy.calls, [])
+        self.assertEqual(router.gates["codex"]["text"].stats()["active"], 0)
 
     def test_queue_timeout_rejects_without_calling_provider(self) -> None:
         codex = _FakeProvider("codex", delay=0.5)
         router = ProviderRouter(
-            Settings(state_dir=None, text_concurrency=1, queue_timeout_seconds=0.1),
+            Settings(state_dir=None, codex_text_concurrency=1, queue_timeout_seconds=0.1),
             codex=codex,
             agy=_FakeProvider("agy"),
         )
-        t = threading.Thread(target=lambda: router.chat(messages=(ChatMessage("user", "1"),)))
+        t = threading.Thread(target=lambda: router.chat(provider="codex", messages=(ChatMessage("user", "1"),)))
         t.start()
         time.sleep(0.05)
         with self.assertRaises(QueueTimeoutError):
-            router.chat(messages=(ChatMessage("user", "2"),))
+            router.chat(provider="codex", messages=(ChatMessage("user", "2"),))
         t.join(timeout=2)
+
+    def test_text_stream_and_image_limits_are_independent_across_channels(self) -> None:
+        router = ProviderRouter(
+            Settings(state_dir=None, queue_timeout_seconds=0.1),
+            codex=_FakeProvider("codex"), agy=_FakeProvider("agy"),
+        )
+        for provider, other in (("codex", "agy"), ("agy", "codex")):
+            router.set_concurrency(provider, text_concurrency=1, image_concurrency=1)
+            messages = (ChatMessage("user", "hi"),)
+            stream = router.stream_chat(provider=provider, messages=messages)
+            self.assertEqual(next(stream.chunks), f"chunk-{provider}")
+            self.assertEqual(router.inflight_count(), 1)
+            with self.assertRaises(QueueTimeoutError):
+                router.chat(provider=provider, messages=messages)
+            self.assertEqual(router.chat(provider=other, messages=messages).provider, other)
+            self.assertEqual(router.generate_image(provider=provider, prompt="sky").provider, provider)
+            with router.gates[provider]["image"].slot():
+                self.assertEqual(router.inflight_count(), 2)
+                with self.assertRaises(QueueTimeoutError):
+                    router.generate_image(provider=provider, prompt="sky")
+                self.assertEqual(router.generate_image(provider=other, prompt="sky").provider, other)
+            stream.chunks.close()
+            self.assertEqual(router.inflight_count(), 0)
+            unopened = router.stream_chat(provider=provider, messages=messages)
+            unopened.chunks.close()
+            self.assertEqual(router.inflight_count(), 0)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,8 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
+from codex_agy_api.config import cli_environment
+
 # 导入期绑定真实 Popen，防止单元测试 patch subprocess.Popen 时拦截 taskkill。
 _REAL_POPEN = subprocess.Popen
 _LOGIN_STATUS_MAX_BYTES = 4096
@@ -96,7 +98,7 @@ def check_codex_login_status(
     executable = find_codex_executable(cli_path)
     if not executable:
         return None
-    env = os.environ.copy()
+    env = cli_environment()
     env["CODEX_HOME"] = str(codex_home.expanduser())
     try:
         with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:

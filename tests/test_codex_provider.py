@@ -151,6 +151,46 @@ class CodexProviderTests(unittest.TestCase):
             self.assertIsNotNone(safe_dir)
             self.assertEqual(safe_dir.name, "______etc")
 
+    def test_on_failure_artifact_and_native_tool_rejection(self) -> None:
+        bad_img_script = (
+            "import json, os, pathlib, sys\n"
+            "sys.stdin.buffer.read()\n"
+            "out = pathlib.Path(os.environ['CODEX_HOME']) / 'generated_images' / 'tid-bad' / 'x.png'\n"
+            "out.parent.mkdir(parents=True, exist_ok=True)\n"
+            "out.write_bytes(b'corrupt')\n"
+            "print(json.dumps({'type': 'thread.started', 'thread_id': 'tid-bad'}))\n"
+            "print(json.dumps({'type': 'turn.completed'}))\n"
+        )
+        tool_script = (
+            "import json, pathlib, sys\n"
+            "sys.stdin.buffer.read()\n"
+            "ans = pathlib.Path(sys.argv[sys.argv.index('--output-last-message') + 1])\n"
+            "ans.write_text(json.dumps({'result_json': '{\"ok\": true}'}), encoding='utf-8')\n"
+            "print(json.dumps({'type': 'item.completed', 'item': {'type': 'command_execution'}}))\n"
+            "print(json.dumps({'type': 'turn.completed'}))\n"
+        )
+        captured_bytes: list[bytes] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            provider = CodexProvider(codex_home=Path(tmp) / "home")
+            p1, p2 = self._patch_popen(bad_img_script)
+            with p1, p2, self.assertRaises(Exception):
+                provider.generate_image(
+                    ImageRequest(prompt="test", model="gpt-6.1-sol"),
+                    on_failure_artifact=lambda path: captured_bytes.append(path.read_bytes()),
+                )
+            self.assertEqual(captured_bytes, [b"corrupt"])
+
+            p1, p2 = self._patch_popen(tool_script)
+            with p1, p2, self.assertRaises(Exception):
+                provider.chat(
+                    ChatRequest(
+                        messages=(ChatMessage("user", "hi"),),
+                        model="gpt-6.1-sol",
+                        response_mode="json_object",
+                    ),
+                    timeout_seconds=5.0,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

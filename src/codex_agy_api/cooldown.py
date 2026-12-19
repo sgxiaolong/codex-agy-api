@@ -83,20 +83,77 @@ class CooldownStore:
                 return 0.0
             return delta
 
+    @staticmethod
+    def quota_key(key: str, group: str) -> str:
+        # The empty name in agy::gemini distinguishes a host login from a profile named gemini.
+        return (key + ("::" if key == "agy" else ":") + group) if group else key
+
+    def group_timers(self, key: str) -> dict[str, float]:
+        return {group: round(remaining, 1) for group in ("gemini", "claude_gpt", "default")
+                if (remaining := self.remaining(self.quota_key(key, group))) > 0}
+
+    def remaining_for(self, key: str, group: str = "") -> float:
+        legacy = self.remaining(key)
+        if key.split(":", 1)[0] != "agy":
+            return legacy
+        all_groups_min = min(self.remaining(self.quota_key(key, scope)) for scope in ("gemini", "claude_gpt"))
+        if group == "default":
+            # 默认模型未命中明确分组名时，自身冷却或已知全部模型组均耗尽时都应跳过该账号。
+            return max(legacy, self.remaining(self.quota_key(key, "default")), all_groups_min)
+        if group:
+            return max(legacy, self.remaining(self.quota_key(key, group)))
+        # 无模型上下文的就绪探测：整号冷却、默认模型组冷却或已知全部模型组均耗尽时均视为冷却。
+        return max(legacy, all_groups_min, self.remaining(self.quota_key(key, "default")))
+
     def mark_exhausted(self, provider: str, retry_after_seconds: float | None = None) -> float:
         key = provider.strip().lower()
         duration = max(1.0, float(retry_after_seconds)) if retry_after_seconds is not None else self._default_seconds
         with self._lock:
-            self._disabled_until[key] = self._clock() + duration
+            # Concurrent requests can receive different reset hints for the same account.
+            now = self._clock()
+            duration = max(duration, self._disabled_until.get(key, now) - now)
+            self._disabled_until[key] = now + duration
             self._persist_locked()
         logger.warning("Provider '%s' entered quota cooldown for %.1fs", key, duration)
         return duration
 
-    def snapshot(self) -> dict[str, float]:
+    def clear_account(self, account: str) -> bool:
+        """Drop legacy account-wide and grouped timers together, including on profile deletion."""
+        account = account.strip().lower()
+        prefix = account + ("::" if account == "agy" else ":")
+        with self._lock:
+            keys = [k for k in self._disabled_until if k == account or k.startswith(prefix)]
+            if not keys:
+                return False
+            for key in keys:
+                del self._disabled_until[key]
+            self._persist_locked()
+            return True
+
+    def clear(self, provider: str) -> bool:
+        key = provider.strip().lower()
+        with self._lock:
+            if key not in self._disabled_until:
+                return False
+            self._disabled_until.pop(key, None)
+            self._persist_locked()
+            return True
+
+    def clear_all(self, provider: str | None = None) -> list[str]:
+        with self._lock:
+            cleared = sorted(key for key in self._disabled_until if provider is None or key.split(":", 1)[0] == provider)
+            if not cleared:
+                return []
+            for key in cleared:
+                del self._disabled_until[key]
+            self._persist_locked()
+            return cleared
+
+    def snapshot(self, provider: str | None = None) -> dict[str, float]:
         with self._lock:
             now = self._clock()
             return {
                 name: round(until - now, 1)
                 for name, until in self._disabled_until.items()
-                if until > now
+                if until > now and (provider is None or name.split(":", 1)[0] == provider)
             }

@@ -4,6 +4,7 @@ Never reads `.codex/auth.json` tokens or makes direct HTTP calls to private endp
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import logging
@@ -17,12 +18,13 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 from uuid import uuid4
 
 from jsonschema import Draft202012Validator
 from PIL import Image, UnidentifiedImageError
 
+from codex_agy_api.config import cli_environment
 from codex_agy_api.errors import (
     ProviderAuthenticationError,
     ProviderConfigurationError,
@@ -52,7 +54,9 @@ from codex_agy_api.providers.base import (
     ImageRequest,
     ImageResult,
     ModelEntry,
+    append_tool_instructions,
     format_conversation,
+    prepare_conversation,
 )
 
 logger = logging.getLogger(__name__)
@@ -114,6 +118,7 @@ class _CodexEvents:
     last_message: str = ""
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    native_tool_used: bool = False
     tool_failures: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
@@ -176,6 +181,8 @@ def _apply_event(events: _CodexEvents, event: dict[str, Any]) -> None:
             events.tool_failures.append(
                 json.dumps(failure, ensure_ascii=False) if isinstance(failure, (dict, list)) else str(failure)
             )
+    elif item_type not in (None, "agent_message", "reasoning", "error"):
+        events.native_tool_used = True
 
 
 def _format_failure(events: _CodexEvents, stderr_text: str, answer_text: str, returncode: int) -> str:
@@ -320,7 +327,7 @@ class CodexProvider:
         prompt_text: str,
         timeout_seconds: float,
     ) -> tuple[int, str, str]:
-        env = os.environ.copy()
+        env = cli_environment()
         env["CODEX_HOME"] = str(self.codex_home)
         with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
             process = subprocess.Popen(
@@ -357,9 +364,13 @@ class CodexProvider:
 
     @staticmethod
     def _build_chat_instructions(request: ChatRequest, system_instruction: str) -> tuple[str, dict[str, Any] | None]:
-        base = system_instruction or "You are a helpful, concise assistant."
-        guard = "Respond directly without invoking any tools."
-        if request.response_mode == "json_schema" and request.json_schema is not None:
+        base = append_tool_instructions(system_instruction, request) or "You are a helpful, concise assistant."
+        guard = (
+            "Respond without invoking any built-in local CLI tools."
+            if request.has_active_tools
+            else "Respond directly without invoking any tools."
+        )
+        if request.response_mode == "json_schema" and request.json_schema is not None and not request.has_active_tools:
             schema_json = json.dumps(request.json_schema, ensure_ascii=False)
             return (
                 f"{base}\n{guard}\n"
@@ -368,7 +379,7 @@ class CodexProvider:
                 f"Required JSON Schema:\n{schema_json}\n",
                 _JSON_ENVELOPE_SCHEMA,
             )
-        if request.response_mode == "json_object":
+        if request.response_mode == "json_object" and not request.has_active_tools:
             return (
                 f"{base}\n{guard}\n"
                 "Produce a valid JSON object, then serialize it as a string inside the `result_json` "
@@ -379,7 +390,7 @@ class CodexProvider:
 
     @staticmethod
     def _decode_chat_answer(raw_answer: str, request: ChatRequest) -> str:
-        if request.response_mode == "text":
+        if request.response_mode == "text" or request.has_active_tools:
             if not raw_answer:
                 raise ProviderError("Codex CLI returned an empty reply", provider="codex")
             return raw_answer
@@ -395,10 +406,30 @@ class CodexProvider:
         except Exception as exc:
             raise ProviderError(f"Codex CLI returned invalid structured JSON: {exc}", provider="codex") from None
 
-    def chat(self, request: ChatRequest) -> ChatResult:
+    @staticmethod
+    def _materialize_chat_images(images: tuple[Any, ...], working_directory: Path) -> tuple[Path, ...]:
+        if not images:
+            return ()
+        ext_map = {
+            "image/png": ".png",
+            "image/jpeg": ".jpg",
+            "image/gif": ".gif",
+            "image/webp": ".webp",
+        }
+        paths: list[Path] = []
+        for idx, attachment in enumerate(images, start=1):
+            ext = ext_map.get(str(attachment.mime_type).lower(), ".png")
+            target = working_directory / f"chat-image-{idx}{ext}"
+            target.write_bytes(base64.b64decode(attachment.data_b64))
+            paths.append(target)
+        return tuple(paths)
+
+    def chat(self, request: ChatRequest, *, timeout_seconds: float | None = None) -> ChatResult:
         executable = self._resolve_executable()
-        system_instruction, user_prompt = format_conversation(request.messages)
+        prepared = prepare_conversation(request.messages, max_prompt_chars=0, max_images=200)
+        system_instruction, user_prompt = prepared.system_instruction, prepared.user_prompt
         instructions, envelope_schema = self._build_chat_instructions(request, system_instruction)
+        effective_timeout = self.text_timeout_seconds if timeout_seconds is None else max(0.01, float(timeout_seconds))
         working_directory = Path(tempfile.mkdtemp(prefix="codex-agy-chat-"))
         try:
             instructions_path = working_directory / "instructions.md"
@@ -408,6 +439,7 @@ class CodexProvider:
             if envelope_schema is not None:
                 schema_path = working_directory / "schema.json"
                 schema_path.write_text(json.dumps(envelope_schema, ensure_ascii=False), encoding="utf-8")
+            source_images = self._materialize_chat_images(prepared.images, working_directory)
 
             command = self._build_exec_command(
                 executable,
@@ -415,12 +447,13 @@ class CodexProvider:
                 instructions_path=instructions_path,
                 answer_path=answer_path,
                 output_schema_path=schema_path,
+                source_images=source_images,
             )
             returncode, stdout_text, stderr_text = self._run_exec_buffered(
                 command,
                 working_directory=working_directory,
                 prompt_text=user_prompt,
-                timeout_seconds=self.text_timeout_seconds,
+                timeout_seconds=effective_timeout,
             )
             events = _CodexEvents()
             for line in stdout_text.splitlines():
@@ -435,6 +468,8 @@ class CodexProvider:
             if returncode != 0 or not events.completed or events.turn_error or events.fatal_error:
                 detail = _format_failure(events, stderr_text, answer_text, returncode)
                 raise classify_codex_failure(detail, returncode=returncode, completed=events.completed)
+            if request.response_mode != "text" and events.native_tool_used:
+                raise ProviderError("Codex attempted an unexpected native tool during structured output", provider=self.name)
 
             content = self._decode_chat_answer(answer_text or events.last_message, request)
             return ChatResult(
@@ -447,27 +482,34 @@ class CodexProvider:
         finally:
             shutil.rmtree(working_directory, ignore_errors=True)
 
-    def stream_chat(self, request: ChatRequest) -> Iterator[str]:
+    def stream_chat(self, request: ChatRequest, *, usage_out: Any | None = None) -> Iterator[str]:
         """逐行读取 `codex exec --json` 事件并输出增量文本。结构化模式先校验再整段输出。"""
-        if request.response_mode != "text":
-            yield self.chat(request).content
+        if request.response_mode != "text" and not request.has_active_tools:
+            result = self.chat(request)
+            if usage_out is not None:
+                usage_out.prompt_tokens = result.prompt_tokens
+                usage_out.completion_tokens = result.completion_tokens
+            yield result.content
             return
 
         executable = self._resolve_executable()
-        system_instruction, user_prompt = format_conversation(request.messages)
+        prepared = prepare_conversation(request.messages, max_prompt_chars=0, max_images=200)
+        system_instruction, user_prompt = prepared.system_instruction, prepared.user_prompt
         instructions, _ = self._build_chat_instructions(request, system_instruction)
         working_directory = Path(tempfile.mkdtemp(prefix="codex-agy-stream-"))
         try:
             instructions_path = working_directory / "instructions.md"
             answer_path = working_directory / "answer.txt"
             instructions_path.write_text(instructions, encoding="utf-8")
+            source_images = self._materialize_chat_images(prepared.images, working_directory)
             command = self._build_exec_command(
                 executable,
                 model=request.model,
                 instructions_path=instructions_path,
                 answer_path=answer_path,
+                source_images=source_images,
             )
-            env = os.environ.copy()
+            env = cli_environment()
             env["CODEX_HOME"] = str(self.codex_home)
             line_queue: queue.Queue[str | None] = queue.Queue()
             stderr_chunks: list[str] = []
@@ -558,6 +600,9 @@ class CodexProvider:
                         raise ProviderError("Codex CLI returned an empty reply", provider=self.name)
                     yield fallback
             finally:
+                if usage_out is not None:
+                    usage_out.prompt_tokens = events.prompt_tokens
+                    usage_out.completion_tokens = events.completion_tokens
                 kill_process_tree(process)
                 wait_safely(process)
                 for stream in (process.stdout, process.stderr):
@@ -635,7 +680,12 @@ class CodexProvider:
         candidates.sort(key=lambda path: (path.stat().st_mtime_ns, path.name), reverse=True)
         return candidates[0]
 
-    def generate_image(self, request: ImageRequest) -> ImageResult:
+    def generate_image(
+        self,
+        request: ImageRequest,
+        *,
+        on_failure_artifact: Callable[[Path], None] | None = None,
+    ) -> ImageResult:
         executable = self._resolve_executable()
         resolved_sources = tuple(path.resolve() for path in request.source_paths)
         working_directory = Path(tempfile.mkdtemp(prefix="codex-agy-img-"))
@@ -674,6 +724,11 @@ class CodexProvider:
             artifact = self._find_artifact(session_dir, working_directory)
             failed = returncode != 0 or not events.completed or bool(events.turn_error) or bool(events.fatal_error)
             if failed or artifact is None:
+                if artifact is not None and on_failure_artifact is not None:
+                    try:
+                        on_failure_artifact(artifact)
+                    except OSError:
+                        pass
                 detail = _format_failure(events, stderr_text, answer_text, returncode)
                 raise classify_codex_failure(
                     detail,
@@ -694,7 +749,12 @@ class CodexProvider:
                 )
                 png_bytes = target_path.read_bytes()
             except (OSError, UnidentifiedImageError) as exc:
-                raise ProviderError("Codex CLI produced an invalid image file", provider=self.name) from exc
+                if on_failure_artifact is not None:
+                    try:
+                        on_failure_artifact(artifact)
+                    except OSError:
+                        pass
+                raise ProviderConfigurationError("Codex CLI produced an invalid image file", provider=self.name) from exc
 
             return ImageResult(
                 png_bytes=png_bytes,
@@ -734,7 +794,7 @@ class CodexProvider:
 
     def _run_models_cli(self) -> bytes:
         executable = self._resolve_executable()
-        env = os.environ.copy()
+        env = cli_environment()
         env["CODEX_HOME"] = str(self.codex_home)
         with tempfile.TemporaryDirectory(prefix="codex-agy-models-") as folder, \
                 tempfile.TemporaryFile() as stdout_file, \
@@ -849,19 +909,49 @@ class CodexProvider:
                     parsed = self._normalize_catalog(json.loads(raw))
                     if not parsed:
                         raise ValueError("Empty Codex catalog")
-                    self._catalog_models = parsed
-                    self._catalog_updated = time.time()
-                    self._catalog_error = None
-                    source = "live"
-                    self._persist_catalog_cache()
+                    post_status = check_codex_login_status(codex_home=self.codex_home, cli_path=self.cli_path)
+                    post_identity = (
+                        hashlib.sha256(f"{self.codex_home.resolve()}\0{post_status}".encode("utf-8")).hexdigest()
+                        if post_status
+                        else None
+                    )
+                    if post_identity != identity:
+                        self._catalog_models = None
+                        self._catalog_updated = 0.0
+                        self._catalog_identity = None
+                        self._catalog_error = "Codex login status changed during refresh"
+                    else:
+                        self._catalog_models = parsed
+                        self._catalog_updated = time.time()
+                        self._catalog_error = None
+                        source = "live"
+                        self._persist_catalog_cache()
                 except Exception:
-                    self._catalog_error = "Failed to refresh Codex model catalog"
+                    post_status = check_codex_login_status(codex_home=self.codex_home, cli_path=self.cli_path)
+                    post_identity = (
+                        hashlib.sha256(f"{self.codex_home.resolve()}\0{post_status}".encode("utf-8")).hexdigest()
+                        if post_status
+                        else None
+                    )
+                    if post_identity != identity:
+                        self._catalog_models = None
+                        self._catalog_updated = 0.0
+                        self._catalog_identity = None
+                        self._catalog_error = "Codex login status changed during refresh"
+                    else:
+                        self._catalog_error = "Failed to refresh Codex model catalog"
                 finally:
                     self._catalog_attempted = time.monotonic()
                     self._catalog_generation += 1
 
             if self._catalog_models is None:
-                return CatalogResult(models=self._fallback_entries(), source="fallback", stale=True, error=self._catalog_error)
+                return CatalogResult(
+                    models=self._fallback_entries(),
+                    source="fallback",
+                    stale=True,
+                    error=self._catalog_error,
+                    updated_at=None,
+                )
             stale = (time.time() - self._catalog_updated) >= _CATALOG_TTL_SECONDS or (
                 bool(self._catalog_error) and source != "live"
             )
@@ -870,4 +960,5 @@ class CodexProvider:
                 source="live" if source == "live" else "cache",
                 stale=stale,
                 error=self._catalog_error,
+                updated_at=self._catalog_updated,
             )

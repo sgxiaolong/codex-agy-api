@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "codex-agy-api"
-version = "0.1.0"
+version = "0.1.1"
 description = "Zero-token-scraping local OpenAI-compatible API server powered by the official OpenAI Codex CLI and Google Antigravity CLI (agy) — chat, SSE streaming, JSON Schema, and image generation/editing."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -36,7 +36,7 @@ classifiers = [
 ]
 dependencies = [
     "fastapi>=0.115.0,<1.0",
-    "uvicorn[standard]>=0.30.0,<1.0",
+    "uvicorn>=0.30.0,<1.0",
     "pydantic>=2.7.0,<3.0",
     "python-dotenv>=1.0.0,<2.0",
     "python-multipart>=0.0.9,<1.0",
@@ -59,3 +59,6 @@ Issues = "https://github.com/sgxiaolong/codex-agy-api/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+codex_agy_api = ["static/*"]

@@ -1,16 +1,40 @@
 services:
   codex-agy-api:
-    build: .
+    build:
+      context: .
+      args:
+        INSTALL_CODEX: "${INSTALL_CODEX:-true}"
+        INSTALL_AGY: "${INSTALL_AGY:-true}"
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${HOST_PORT:-8080}:8080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       HOST: "0.0.0.0"
       PORT: "8080"
-      API_KEY: "${API_KEY:?Set API_KEY before starting Docker Compose}"
-      CODEX_HOME: "/home/codex/.codex"
+      CODEX_API_KEY: "${CODEX_API_KEY:-}"
+      AGY_API_KEY: "${AGY_API_KEY:-}"
+      CODEX_TEXT_CONCURRENCY: "${CODEX_TEXT_CONCURRENCY:-2}"
+      CODEX_IMAGE_CONCURRENCY: "${CODEX_IMAGE_CONCURRENCY:-2}"
+      AGY_MAX_ACTIVE_ACP_PROFILES: "${AGY_MAX_ACTIVE_ACP_PROFILES:-0}"
+      AGY_TEXT_CONCURRENCY: "${AGY_TEXT_CONCURRENCY:-2}"
+      AGY_IMAGE_CONCURRENCY: "${AGY_IMAGE_CONCURRENCY:-2}"
+      PROVIDER_COOLDOWN_SECONDS: "${PROVIDER_COOLDOWN_SECONDS:-3600}"
       STATE_DIR: "/app/.runtime"
+      PANEL_PASSWORD: "${PANEL_PASSWORD:-}"
+      PATROL_INTERVAL_HOURS: "${PATROL_INTERVAL_HOURS:-6}"
+      # Optional: if the whole container needs a proxy (per-profile AGY proxy can also be set in the Web panel).
+      # On Windows/macOS Docker Desktop, use `http://host.docker.internal:<port>` instead of 127.0.0.1.
+      # HTTP_PROXY: "http://host.docker.internal:7890"
+      # HTTPS_PROXY: "http://host.docker.internal:7890"
+      # NO_PROXY: "127.0.0.1,localhost"
+      # Managed Codex & AGY profiles default to `/app/.runtime/codex-profiles` and `/app/.runtime/agy-profiles`.
+      # Manage AGY profiles directly in the Web panel (`http://127.0.0.1:8080/panel`) or via CLI:
+      #   docker compose exec codex-agy-api codex-agy-api agy-profiles create main --activate
+      #   docker compose exec -it codex-agy-api codex-agy-api agy-profiles login main
+      #   docker compose exec codex-agy-api codex-agy-api profiles create work --activate
+      #   docker compose exec -it codex-agy-api codex-agy-api profiles login work
     volumes:
-      - "${HOME}/.codex:/home/codex/.codex"
       - codex-agy-state:/app/.runtime
     restart: unless-stopped
 

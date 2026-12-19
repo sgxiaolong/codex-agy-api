@@ -1,0 +1,1827 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>codex-agy-api · 管理面板</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --surface: #121826;
+      --surface-2: #192235;
+      --border: #243047;
+      --text: #e6ecf5;
+      --muted: #8ea0bc;
+      --accent: #4f8cff;
+      --accent-hover: #3b78ee;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+      --code-bg: #0a0e16;
+      --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+      --radius: 12px;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    }
+    [data-theme="light"] {
+      --bg: #f3f6fb;
+      --surface: #ffffff;
+      --surface-2: #eef2f8;
+      --border: #d7e0ee;
+      --text: #141c2b;
+      --muted: #5a6b84;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --ok: #16a34a;
+      --warn: #d97706;
+      --err: #dc2626;
+      --code-bg: #f7f9fc;
+      --shadow: 0 8px 24px rgba(15, 23, 42, 0.07);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: var(--font); background: var(--bg); color: var(--text);
+      font-size: 14px; line-height: 1.5; min-height: 100vh;
+    }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    .hidden { display: none !important; }
+    .container { max-width: 1180px; margin: 0 auto; padding: 20px; }
+    .card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 18px; box-shadow: var(--shadow);
+    }
+    .card h3 { margin: 0 0 12px; font-size: 15px; font-weight: 600; }
+    .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+    .between { justify-content: space-between; }
+    .grid { display: grid; gap: 14px; }
+    .g2 { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+    .g4 { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+    .mt { margin-top: 14px; }
+    .rotation { margin-bottom: 14px; }
+    .rotation h3, .rotation p { margin: 0; }
+    .rotation label { display: inline-flex; gap: 7px; align-items: center; cursor: pointer; }
+    .rotation input { accent-color: var(--accent); margin: 0; width: 16px; height: 16px; }
+    .rotation-list { gap: 8px; margin: 12px 0; }
+    .rotation-list label {
+      padding: 7px 11px; border: 1px solid var(--border); background: var(--surface-2);
+      border-radius: 8px; max-width: 100%; overflow-wrap: anywhere;
+    }
+    .rotation-list label:has(:checked) { border-color: var(--accent); }
+    .rotation-list label:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .rotating .manual-only { display: none; }
+    .muted { color: var(--muted); font-size: 12.5px; }
+    .mono { font-family: var(--mono); font-size: 12.5px; }
+    .btn {
+      border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+      padding: 7px 13px; border-radius: 8px; cursor: pointer; font-weight: 500;
+      transition: background 0.15s, border-color 0.15s, opacity 0.15s;
+    }
+    .btn:hover:not(:disabled) { border-color: var(--accent); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
+    .btn-danger { background: transparent; border-color: rgba(239, 68, 68, 0.5); color: var(--err); }
+    .btn-danger:hover:not(:disabled) { background: rgba(239, 68, 68, 0.12); border-color: var(--err); }
+    .btn-sm { padding: 4px 9px; font-size: 12px; border-radius: 6px; }
+    .input, select, textarea {
+      width: 100%; background: var(--code-bg); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 11px; outline: none;
+    }
+    .input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+    textarea { resize: vertical; min-height: 96px; font-family: var(--font); }
+    label.field { display: block; margin-bottom: 10px; }
+    label.field > span { display: block; font-size: 12.5px; color: var(--muted); margin-bottom: 5px; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px;
+      border-radius: 999px; font-size: 11.5px; font-weight: 600; border: 1px solid transparent;
+    }
+    .b-ok { background: rgba(34, 197, 94, 0.14); color: var(--ok); border-color: rgba(34, 197, 94, 0.3); }
+    .b-warn { background: rgba(245, 158, 11, 0.14); color: var(--warn); border-color: rgba(245, 158, 11, 0.3); }
+    .b-err { background: rgba(239, 68, 68, 0.14); color: var(--err); border-color: rgba(239, 68, 68, 0.3); }
+    .b-info { background: rgba(79, 140, 255, 0.14); color: var(--accent); border-color: rgba(79, 140, 255, 0.3); }
+    .b-muted { background: var(--surface-2); color: var(--muted); border-color: var(--border); }
+    .metric { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; margin: 4px 0; }
+    header.topbar {
+      background: var(--surface); border-bottom: 1px solid var(--border);
+      position: sticky; top: 0; z-index: 20;
+    }
+    header.topbar .inner {
+      max-width: 1180px; margin: 0 auto; padding: 12px 20px;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; }
+    .brand .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px var(--accent); }
+    nav.tabs {
+      display: flex; gap: 6px; margin-bottom: 16px; flex-wrap: wrap;
+      border-bottom: 1px solid var(--border); padding-bottom: 10px;
+    }
+    nav.tabs button {
+      background: transparent; border: 1px solid transparent; padding: 7px 14px;
+      border-radius: 8px; cursor: pointer; color: var(--muted); font-weight: 500;
+    }
+    nav.tabs button.active { background: var(--surface-2); color: var(--text); border-color: var(--border); }
+    nav.tabs button:hover:not(.active) { color: var(--text); }
+    .banner {
+      padding: 10px 14px; border-radius: 10px; margin-bottom: 14px;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      background: rgba(79, 140, 255, 0.12); border: 1px solid rgba(79, 140, 255, 0.35);
+    }
+    .banner.warn { background: rgba(245, 158, 11, 0.12); border-color: rgba(245, 158, 11, 0.35); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; font-size: 12px; }
+    tr:last-child td { border-bottom: none; }
+    pre.code {
+      margin: 0; background: var(--code-bg); border: 1px solid var(--border);
+      border-radius: 8px; padding: 12px; overflow-x: auto; font-family: var(--mono);
+      font-size: 12px; line-height: 1.55; white-space: pre;
+    }
+    .login-wrap {
+      min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px;
+    }
+    .login-box { width: 100%; max-width: 410px; }
+    .output-box {
+      background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px;
+      padding: 12px; white-space: pre-wrap; word-break: break-word; min-height: 60px;
+    }
+    .output-img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); margin-top: 10px; }
+    #toast {
+      position: fixed; right: 20px; bottom: 20px; z-index: 99;
+      background: var(--surface); border: 1px solid var(--border); color: var(--text);
+      padding: 10px 16px; border-radius: 10px; box-shadow: var(--shadow);
+      opacity: 0; transform: translateY(8px); transition: all 0.2s; pointer-events: none; max-width: 380px;
+    }
+    #toast.show { opacity: 1; transform: translateY(0); }
+    details.thought summary { cursor: pointer; color: var(--muted); font-size: 12.5px; margin-bottom: 6px; }
+    .quota-group { margin-bottom: 10px; }
+    .quota-group:last-child { margin-bottom: 0; }
+    .quota-title { font-size: 12.5px; font-weight: 600; margin-bottom: 4px; }
+    .quota-row { margin-bottom: 6px; }
+    .quota-row:last-child { margin-bottom: 0; }
+    .quota-meta { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); margin-bottom: 3px; flex-wrap: wrap; }
+    .bar { height: 7px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); overflow: hidden; }
+    .bar > span { display: block; height: 100%; border-radius: 999px; background: var(--ok); transition: width 0.25s; }
+    .bar.warn > span { background: var(--warn); }
+    .bar.err > span { background: var(--err); }
+    .bar.disabled > span { background: var(--muted); opacity: 0.45; }
+    .wizard-box { background: var(--code-bg); border: 1px solid var(--accent); border-radius: 10px; padding: 14px; margin-bottom: 14px; }
+    .chip-list { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 6px; }
+    .model-chip {
+      border: 1px solid var(--border); background: var(--code-bg); color: var(--text);
+      padding: 4px 10px; border-radius: 999px; cursor: pointer; font-family: var(--mono); font-size: 12px;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .model-chip:hover { border-color: var(--accent); background: var(--surface-2); }
+  </style>
+</head>
+<body>
+  <div id="loginView" class="login-wrap hidden">
+    <div class="card login-box">
+      <div class="brand" style="margin-bottom:8px;"><span class="dot"></span><span>codex-agy-api</span><span id="loginVer" class="badge b-muted"></span></div>
+      <p class="muted" style="margin-top:0;">Web 管理面板使用独立密码登录（与两个渠道的 API 密钥分离）。</p>
+      <div id="initialPwdHint" class="banner warn hidden" style="font-size:12.5px;"></div>
+      <form id="loginForm">
+        <label class="field">
+          <span>管理员密码</span>
+          <input id="loginPassword" class="input" type="password" autocomplete="current-password" required autofocus />
+        </label>
+        <div id="loginErr" class="muted" style="color:var(--err);margin-bottom:10px;"></div>
+        <button id="loginBtn" class="btn btn-primary" style="width:100%;" type="submit">登录面板</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="appView" class="hidden">
+    <header class="topbar">
+      <div class="inner">
+        <div class="brand">
+          <span class="dot"></span>
+          <span>codex-agy-api</span>
+          <span id="headerVer" class="badge b-muted"></span>
+          <span id="headerStatus" class="badge b-muted">加载中</span>
+        </div>
+        <div class="row">
+          <a id="docsLink" href="/docs" target="_blank" rel="noopener" class="btn btn-sm" style="text-decoration:none;">Swagger</a>
+          <button id="autoRefreshBtn" class="btn btn-sm" type="button">自动刷新: 开</button>
+          <button id="refreshBtn" class="btn btn-sm" type="button">刷新</button>
+          <button id="themeBtn" class="btn btn-sm" type="button">切换主题</button>
+          <button id="logoutBtn" class="btn btn-sm" type="button">退出</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="container">
+      <div id="updateBanner" class="banner hidden">
+        <div id="updateBannerText"></div>
+        <button class="btn btn-primary btn-sm" type="button" onclick="switchTab('system')">查看更新</button>
+      </div>
+      <div id="initPwdBanner" class="banner warn hidden">
+        <span>当前仍在使用首次生成的随机初始密码，建议前往「系统与更新」修改（改密后会自动删除初始密码文件）。</span>
+        <button class="btn btn-sm" type="button" onclick="switchTab('system')">去修改</button>
+      </div>
+      <div id="patrolBanner" class="banner warn hidden">
+        <span id="patrolBannerText"></span>
+        <button class="btn btn-sm" type="button" onclick="switchTab('system')">查看巡检</button>
+      </div>
+
+      <nav class="tabs" id="tabBar">
+        <button data-tab="overview" class="active">总览</button>
+        <button data-tab="profiles">Codex Profiles</button>
+        <button data-tab="agy-profiles">AGY Profiles</button>
+        <button data-tab="playground">Playground</button>
+        <button data-tab="snippets">接入指南</button>
+        <button data-tab="events">事件日志</button>
+        <button data-tab="system">系统与更新</button>
+      </nav>
+
+      <!-- 总览 -->
+      <section id="tab-overview">
+        <div class="grid g4">
+          <div class="card">
+            <div class="muted">提供方状态</div>
+            <div id="ovProviders" class="row mt" style="gap:8px;"></div>
+            <div id="ovAuthCfg" class="muted mt"></div>
+          </div>
+          <div class="card">
+            <div class="muted">AGY 通道</div>
+            <div id="ovAgy" class="metric" style="font-size:18px;">-</div>
+            <div class="row mt">
+              <button class="btn btn-sm" onclick="prewarmAgy()">预热 ACP</button>
+              <button class="btn btn-sm" onclick="cleanupAgy()">清理过期会话</button>
+            </div>
+          </div>
+          <div class="card">
+            <div class="muted">实时队列（活跃 / 上限）</div>
+            <div id="ovQueues" class="mt"></div>
+          </div>
+          <div class="card">
+            <div class="muted">近 7 天累计</div>
+            <div id="ovTokens7d" class="metric">0</div>
+            <div id="ovReq7d" class="muted">0 次请求</div>
+          </div>
+        </div>
+
+        <div class="grid g2 mt">
+          <div class="card">
+            <div class="row between" style="margin-bottom:8px;">
+              <h3 style="margin:0;">用量统计（今日 / 近 7 天）</h3>
+              <span id="ovTodayDate" class="muted"></span>
+            </div>
+            <table>
+              <thead><tr><th>提供方</th><th>今日成功/失败</th><th>今日 Token</th><th>7 天请求</th><th>7 天 Token</th></tr></thead>
+              <tbody id="statsBody"></tbody>
+            </table>
+          </div>
+          <div class="card">
+            <div class="row between" style="margin-bottom:8px;">
+              <h3 style="margin:0;">配额冷却</h3>
+              <button class="btn btn-sm" onclick="resetAllCooldowns()">清空全部</button>
+            </div>
+            <table>
+              <thead><tr><th>目标</th><th>剩余秒数</th><th>操作</th></tr></thead>
+              <tbody id="cooldownBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card mt">
+          <div class="row between" style="margin-bottom:8px;">
+            <div>
+              <h3 style="margin:0;">AGY 实时额度（官方 <code>/usage</code> · 零额度消耗）</h3>
+              <div id="ovAgyUsageMeta" class="muted">通过官方 <code>agy -p /usage --output-format json</code> 查询，默认缓存 10 分钟。</div>
+            </div>
+            <div class="row">
+              <div id="ovAgyBestWrap" class="row hidden" style="gap:6px;">
+                <select id="ovAgyBestGroup" style="width:auto;padding:4px 8px;font-size:12px;" title="按模型分组筛选余量">
+                  <option value="all">全部分组</option>
+                  <option value="gemini">Gemini</option>
+                  <option value="claude">Claude / GPT</option>
+                </select>
+                <button id="ovAgyBestBtn" class="btn btn-sm" type="button" onclick="switchBestAgyProfile('ovAgyBestGroup', 'ovAgyBestBtn')">切至余量最高</button>
+              </div>
+              <button id="refreshOvUsageBtn" class="btn btn-sm" type="button" onclick="loadOverviewAgyUsage(true)">刷新额度</button>
+            </div>
+          </div>
+          <div id="ovAgyUsageBody" class="muted">点击「刷新额度」或稍候加载当前账号实时剩余额度。</div>
+        </div>
+      </section>
+
+      <!-- Codex Profiles -->
+      <section id="tab-profiles" class="hidden">
+        <form id="codexRotation" class="card rotation hidden"></form>
+        <div class="card">
+          <div class="row between" style="margin-bottom:10px;">
+            <h3 style="margin:0;">Codex 命名 Profile</h3>
+            <div class="row">
+              <button id="codexNextBtn" class="btn btn-primary btn-sm manual-only" type="button" onclick="switchNextCodexProfile()">切至未冷却账号</button>
+              <button class="btn btn-sm" onclick="loadProfiles(true)">探测登录态</button>
+              <button class="btn btn-sm manual-only" onclick="deactivateProfile()">停用当前</button>
+            </div>
+          </div>
+          <p class="muted" style="margin-top:0;">目录 <span id="profilesDir" class="mono">-</span> · 单次请求可通过 <code>X-Codex-Profile</code> 指定账号。</p>
+          <form id="createProfileForm" class="row" style="margin-bottom:14px;">
+            <input id="newProfileName" class="input" style="max-width:240px;" placeholder="新 Profile 名称（如 work）" required />
+            <label class="row muted" style="gap:6px;cursor:pointer;">
+              <input id="newProfileActivate" type="checkbox" /> 设为手动模式默认账号
+            </label>
+            <button class="btn btn-primary btn-sm" type="submit">创建 Profile</button>
+          </form>
+          <table>
+            <thead><tr><th>名称</th><th>状态</th><th>登录命令</th><th>操作</th></tr></thead>
+            <tbody id="profilesBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- AGY Profiles -->
+      <section id="tab-agy-profiles" class="hidden">
+        <form id="agyRotation" class="card rotation hidden"></form>
+        <div class="card">
+          <div class="row between" style="margin-bottom:10px;">
+            <h3 style="margin:0;">AGY 命名 Profile</h3>
+            <div class="row">
+              <div id="agyBestWrap" class="row hidden manual-only" style="gap:6px;">
+                <select id="agyBestGroup" style="width:auto;padding:4px 8px;font-size:12px;" title="按模型分组筛选余量">
+                  <option value="all">全部分组</option>
+                  <option value="gemini">Gemini</option>
+                  <option value="claude">Claude / GPT</option>
+                </select>
+                <button id="agyBestBtn" class="btn btn-primary btn-sm" type="button" onclick="switchBestAgyProfile('agyBestGroup', 'agyBestBtn')">切至余量最高</button>
+              </div>
+              <button id="agyRefreshUsageBtn" class="btn btn-sm" type="button" onclick="loadAgyProfiles(true, true)">刷新全部额度</button>
+              <button class="btn btn-sm manual-only" type="button" onclick="deactivateAgyProfile()">停用当前</button>
+            </div>
+          </div>
+          <p class="muted" style="margin-top:0;">
+            目录：<span id="agyProfilesDir" class="mono">-</span>。
+            通过独立 <code>HOME</code> 与 <code>--gemini-dir</code> 隔离，不读写 OAuth token 文件。
+            单次请求可通过请求头 <code>X-Agy-Profile</code> 显式指定目标 Profile。
+          </p>
+          <div id="agyProfilesNotice" class="banner warn hidden" style="font-size:12.5px;"></div>
+
+          <div id="agyLoginWizard" class="wizard-box hidden">
+            <div class="row between" style="margin-bottom:8px;">
+              <strong>官方登录向导（<code>agy acp --login</code>）· <span id="agyWizProfile" class="mono"></span></strong>
+              <button class="btn btn-sm" type="button" onclick="cancelAgyLogin()">取消</button>
+            </div>
+            <div id="agyWizStatus" class="muted" style="margin-bottom:8px;">正在启动官方登录会话...</div>
+            <div id="agyWizUrlWrap" class="hidden" style="margin-bottom:10px;">
+              <div class="muted" style="margin-bottom:4px;">1. 在浏览器打开以下官方 Google 授权链接并登录：</div>
+              <div class="row">
+                <a id="agyWizUrlLink" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" style="text-decoration:none;">打开授权链接</a>
+                <button class="btn btn-sm" type="button" onclick="copyText(state.agyLoginUrl)">复制链接</button>
+              </div>
+              <div id="agyWizUrlText" class="mono muted mt" style="margin-top:6px;word-break:break-all;font-size:11.5px;"></div>
+            </div>
+            <div id="agyWizCodeWrap" style="margin-bottom:10px;">
+              <div class="muted" style="margin-bottom:4px;">2. 完成授权后，将页面显示的授权码或完整回调 URL 粘贴到下方（仅转发给官方 CLI 标准输入，不落盘不记录）：</div>
+              <form id="agyLoginFinishForm" class="row">
+                <input id="agyWizCode" class="input" style="flex:1;min-width:240px;" placeholder="粘贴授权码或回调 URL..." autocomplete="off" required />
+                <button id="agyWizSubmitBtn" class="btn btn-primary btn-sm" type="submit">提交完成登录</button>
+              </form>
+            </div>
+            <pre id="agyWizLog" class="code hidden" style="max-height:140px;font-size:11.5px;"></pre>
+          </div>
+
+          <form id="createAgyProfileForm" class="row" style="margin-bottom:14px;">
+            <input id="newAgyProfileName" class="input" style="max-width:200px;" placeholder="新 Profile 名称（如 team-a）" required />
+            <input id="newAgyProfileProxy" class="input" style="max-width:280px;" placeholder="可选代理（http/https/socks5/socks5h）" />
+            <label class="row muted" style="gap:6px;cursor:pointer;">
+              <input id="newAgyProfileActivate" type="checkbox" /> 设为手动模式默认账号
+            </label>
+            <button id="createAgyProfileBtn" class="btn btn-primary btn-sm" type="submit">创建 Profile</button>
+          </form>
+
+          <table>
+            <thead>
+              <tr>
+                <th>名称 / 状态</th>
+                <th>代理（已脱敏）</th>
+                <th style="min-width:220px;">实时额度（/usage）</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="agyProfilesBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Playground -->
+      <section id="tab-playground" class="hidden">
+        <div class="card">
+          <div class="row between" style="margin-bottom:12px;">
+            <div class="row">
+              <select id="pgProvider" aria-label="测试渠道" style="width:auto">
+                <option value="codex">Codex</option><option value="agy">AGY</option>
+              </select>
+              <button id="pgModeChat" class="btn btn-primary btn-sm" onclick="setPgMode('chat')">对话测试</button>
+              <button id="pgModeImage" class="btn btn-sm" onclick="setPgMode('image')">生图测试</button>
+            </div>
+            <button class="btn btn-sm" onclick="loadModels(true)">刷新模型目录</button>
+          </div>
+          <div id="pgChatPane">
+            <div class="grid g2">
+              <label class="field">
+                <span>模型（可手填或选择）</span>
+                <input id="pgChatModel" class="input" list="modelOptions" value="auto" />
+              </label>
+              <label class="field">
+                <span>思考档位（可选）</span>
+                <select id="pgEffort">
+                  <option value="">默认</option>
+                  <option value="low">low</option>
+                  <option value="medium">medium</option>
+                  <option value="high">high</option>
+                  <option value="xhigh">xhigh</option>
+                </select>
+              </label>
+            </div>
+            <label class="field">
+              <span>System Prompt（可选）</span>
+              <input id="pgSystem" class="input" placeholder="例如：用一句话简洁回答。" />
+            </label>
+            <label class="field">
+              <span>输入内容</span>
+              <textarea id="pgPrompt" placeholder="输入测试消息..."></textarea>
+            </label>
+            <div class="row">
+              <button id="pgSendChat" class="btn btn-primary" onclick="runPlaygroundChat()">发送对话</button>
+              <span id="pgChatMeta" class="muted"></span>
+            </div>
+            <details id="pgThoughtWrap" class="thought mt hidden">
+              <summary>展开思考过程</summary>
+              <div id="pgThought" class="output-box muted"></div>
+            </details>
+            <div id="pgChatOut" class="output-box mt hidden"></div>
+          </div>
+
+          <div id="pgImagePane" class="hidden">
+            <div class="grid g2">
+              <label class="field">
+                <span>模型</span>
+                <input id="pgImgModel" class="input" list="modelOptions" value="gpt-image-2" />
+              </label>
+              <label class="field">
+                <span>尺寸</span>
+                <select id="pgImgSize">
+                  <option value="1024x1024">1024x1024</option>
+                  <option value="1024x1536">1024x1536</option>
+                  <option value="1536x1024">1536x1024</option>
+                  <option value="auto">auto</option>
+                </select>
+              </label>
+            </div>
+            <label class="field">
+              <span>画面描述</span>
+              <textarea id="pgImgPrompt" placeholder="描述想生成的图片..."></textarea>
+            </label>
+            <div class="row">
+              <button id="pgSendImg" class="btn btn-primary" onclick="runPlaygroundImage()">生成图片</button>
+              <span id="pgImgMeta" class="muted"></span>
+            </div>
+            <div id="pgImgOutWrap" class="hidden">
+              <img id="pgImgOut" class="output-img" alt="generated" />
+            </div>
+          </div>
+          <datalist id="modelOptions"></datalist>
+        </div>
+      </section>
+
+      <!-- 接入指南 -->
+      <section id="tab-snippets" class="hidden">
+        <div class="grid g2">
+          <div class="card">
+            <div class="row between" style="margin-bottom:12px;">
+              <h3 style="margin:0;">连接信息与密钥</h3>
+              <select id="snipProvider" aria-label="接入渠道" style="width:auto">
+                <option value="codex">Codex</option><option value="agy">AGY</option>
+              </select>
+            </div>
+            <div class="row between" style="margin-bottom:8px;">
+              <span class="muted">OpenAI Base URL</span>
+              <div class="row" style="gap:6px;">
+                <code id="snipOpenaiBase" class="mono"></code>
+                <button class="btn btn-sm" type="button" onclick="copyText(document.getElementById('snipOpenaiBase').textContent)">复制</button>
+              </div>
+            </div>
+            <div class="row between" style="margin-bottom:10px;">
+              <span class="muted">Anthropic Base URL</span>
+              <div class="row" style="gap:6px;">
+                <code id="snipAnthropicBase" class="mono"></code>
+                <button class="btn btn-sm" type="button" onclick="copyText(document.getElementById('snipAnthropicBase').textContent)">复制</button>
+              </div>
+            </div>
+            <div style="padding-top:10px;border-top:1px solid var(--border);">
+              <div class="row between" style="margin-bottom:8px;">
+                <span id="snipKeyLabel" class="muted">渠道密钥</span>
+                <code id="snipKeyVal" class="mono">-</code>
+              </div>
+              <div id="snipKeyActions" class="row" style="gap:8px;">
+                <button id="snipToggleKeyBtn" class="btn btn-sm" type="button" onclick="toggleClientKeyReveal()">显示密钥</button>
+                <button id="snipCopyKeyBtn" class="btn btn-primary btn-sm" type="button" onclick="copyClientKey()">一键复制密钥</button>
+                <label class="row muted" style="gap:6px;cursor:pointer;">
+                  <input id="snipUseRealKey" type="checkbox" onchange="toggleSnippetsRealKey(this.checked)" /> 代码片段中填入真实密钥
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="row between" style="margin-bottom:8px;">
+              <h3 style="margin:0;">当前可用模型（点击即可复制）</h3>
+              <button class="btn btn-sm" type="button" onclick="loadModels(true)">刷新模型列表</button>
+            </div>
+            <div id="snipModelsBody" class="muted">正在加载模型目录...</div>
+          </div>
+        </div>
+        <div class="grid g2 mt" id="snippetGrid"></div>
+      </section>
+
+      <!-- 事件日志 -->
+      <section id="tab-events" class="hidden">
+        <div class="card">
+          <div class="row between" style="margin-bottom:10px;">
+            <h3 style="margin:0;">最近运维事件（最多保留 200 条）</h3>
+            <div class="row">
+              <select id="eventCategory" style="width:auto;" onchange="loadEvents()">
+                <option value="">全部分类</option>
+                <option value="failover">failover</option>
+                <option value="cooldown">cooldown</option>
+                <option value="error">error</option>
+                <option value="profile">profile</option>
+                <option value="patrol">patrol</option>
+                <option value="system">system</option>
+                <option value="update">update</option>
+              </select>
+              <button class="btn btn-sm" onclick="loadEvents()">刷新日志</button>
+            </div>
+          </div>
+          <table>
+            <thead><tr><th style="width:170px;">时间 (UTC)</th><th style="width:90px;">级别</th><th style="width:100px;">分类</th><th>消息</th></tr></thead>
+            <tbody id="eventsBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 系统与更新 -->
+      <section id="tab-system" class="hidden">
+        <div class="grid g2">
+          <div class="card">
+            <h3>实时并发上限（免重启生效）</h3>
+            <div id="channelLimits"></div>
+            <form id="acpForm" class="mt hidden" style="padding-top:14px;border-top:1px solid var(--border);">
+              <div class="row between"><strong>AGY 常驻 ACP 进程</strong>
+                <button class="btn btn-primary btn-sm" type="submit">保存常驻设置</button></div>
+              <div class="row mt">
+                <label><input id="acpAuto" type="checkbox" checked> 随轮询账号数自动调整</label>
+                <label id="acpManual" class="hidden">上限 <input class="input" style="width:88px" id="acpMax" type="number" min="1" required disabled></label>
+              </div>
+              <p id="acpHint" role="status" class="muted"></p>
+              <div class="muted">自动模式至少保留 3 个名额，进程按需启动。手动上限过低会增加冷启动，调高会占用更多内存。</div>
+            </form>
+            <h3 class="mt" style="padding-top:14px;border-top:1px solid var(--border);">修改面板密码</h3>
+            <div id="envPwdNotice" class="muted hidden">当前密码由环境变量 <code>PANEL_PASSWORD</code> 指定，请修改 <code>.env</code> 后重启服务。</div>
+            <form id="passwordForm">
+              <label class="field">
+                <span>当前密码</span>
+                <input id="curPwd" class="input" type="password" autocomplete="current-password" required />
+              </label>
+              <label class="field">
+                <span>新密码（至少 8 位）</span>
+                <input id="newPwd" class="input" type="password" minlength="8" autocomplete="new-password" required />
+              </label>
+              <button class="btn btn-primary btn-sm" type="submit">更新密码</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="row between" style="margin-bottom:8px;">
+              <h3 style="margin:0;">版本检查与受控更新</h3>
+              <button id="checkUpdateBtn" class="btn btn-sm" onclick="checkUpdate()">立即检查</button>
+            </div>
+            <div id="updateSummary" class="muted"></div>
+            <div id="updateNotesWrap" class="mt hidden">
+              <div class="muted" style="margin-bottom:4px;">变更说明：</div>
+              <pre id="updateNotes" class="code" style="max-height:180px;"></pre>
+            </div>
+            <div class="mt">
+              <button id="applyUpdateBtn" class="btn btn-primary" onclick="applyUpdate()">一键拉取并重启</button>
+              <div id="selfUpdateReason" class="muted mt"></div>
+            </div>
+            <div class="mt">
+              <div class="muted" style="margin-bottom:4px;">当前环境手动升级命令：</div>
+              <div class="row">
+                <pre id="manualCmd" class="code" style="flex:1;padding:8px 10px;"></pre>
+                <button class="btn btn-sm" onclick="copyText(document.getElementById('manualCmd').textContent)">复制</button>
+              </div>
+            </div>
+            <pre id="updateLogs" class="code mt hidden" style="max-height:140px;"></pre>
+          </div>
+        </div>
+
+        <div class="card mt">
+          <div class="row between" style="margin-bottom:8px;">
+            <div class="row">
+              <h3 style="margin:0;">定时无额度巡检（保活与健康检查）</h3>
+              <span id="patrolBadge" class="badge b-muted">-</span>
+            </div>
+            <button id="runPatrolBtn" class="btn btn-sm" type="button" onclick="runPatrolNow()">立即巡检</button>
+          </div>
+          <div id="patrolSummary" class="muted" style="margin-bottom:10px;">
+            定时对所有 AGY Profile 调用 <code>agy -p /usage</code>、对 Codex Profile 调用 <code>codex login status</code>（零额度消耗、绝不自动切号）。
+          </div>
+          <table>
+            <thead><tr><th style="width:180px;">账号</th><th style="width:110px;">状态</th><th>说明</th></tr></thead>
+            <tbody id="patrolBody"><tr><td colspan="3" class="muted">尚未执行巡检</td></tr></tbody>
+          </table>
+        </div>
+
+        <div class="card mt">
+          <h3>当前运行配置（只读）</h3>
+          <pre id="configDump" class="code"></pre>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast"></div>
+
+  <script>
+    const state = {
+      tab: 'overview',
+      autoRefresh: true,
+      timer: null,
+      overview: null,
+      modelsLoaded: false,
+      concTouched: new Set(),
+      ovAgyUsageLoaded: false,
+      ovAgyUsageExhausted: false,
+      agyLoginProfile: '',
+      agyLoginUrl: '',
+      agyLoginTimer: null,
+      modelsData: null,
+      revealedApiKey: '',
+      keyGeneration: 0,
+      showApiKey: false,
+      useRealKeyInSnippets: false,
+    };
+
+    function esc(v) {
+      return String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+    let toastTimer = null;
+    function toast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+    }
+    async function copyText(text) {
+      try {
+        await navigator.clipboard.writeText(text);
+        toast('已复制到剪贴板');
+      } catch {
+        const ta = document.createElement('textarea');
+        ta.value = text; document.body.appendChild(ta); ta.select();
+        document.execCommand('copy'); ta.remove();
+        toast('已复制到剪贴板');
+      }
+    }
+    async function api(path, opts = {}) {
+      const headers = Object.assign({}, opts.headers || {});
+      const method = (opts.method || 'GET').toUpperCase();
+      if (method !== 'GET' && method !== 'HEAD') headers['X-Panel-CSRF'] = '1';
+      if (opts.body && typeof opts.body === 'object') {
+        headers['Content-Type'] = 'application/json';
+        opts.body = JSON.stringify(opts.body);
+      }
+      const res = await fetch(path, { credentials: 'same-origin', ...opts, method, headers });
+      const text = await res.text();
+      let data = {};
+      try { data = text ? JSON.parse(text) : {}; } catch { data = { error: text }; }
+      if (!res.ok) {
+        if (res.status === 401 && path !== '/panel/api/auth/login') showLogin();
+        const msg = (data.error && (data.error.message || data.error)) || data.detail || `HTTP ${res.status}`;
+        throw new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+      }
+      return data;
+    }
+
+    function applyTheme(t) {
+      document.documentElement.dataset.theme = t;
+      localStorage.setItem('panel_theme', t);
+    }
+    applyTheme(localStorage.getItem('panel_theme') || 'dark');
+    document.getElementById('themeBtn').onclick = () => {
+      applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+    };
+
+    function showLogin(info = {}) {
+      stopPolling();
+      clearClientKey();
+      document.getElementById('appView').classList.add('hidden');
+      document.getElementById('loginView').classList.remove('hidden');
+      if (info.version) document.getElementById('loginVer').textContent = 'v' + info.version;
+      const hint = document.getElementById('initialPwdHint');
+      if (info.initial_password_file) {
+        hint.innerHTML = '首次初始密码文件：<code class="mono">' + esc(info.initial_password_file) + '</code>';
+        hint.classList.remove('hidden');
+      } else {
+        hint.classList.add('hidden');
+      }
+    }
+    function showApp() {
+      document.getElementById('loginView').classList.add('hidden');
+      document.getElementById('appView').classList.remove('hidden');
+      renderSnippets();
+      refreshAll();
+      if (!state.ovAgyUsageLoaded) loadOverviewAgyUsage(false);
+      startPolling();
+    }
+
+    document.getElementById('loginForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById('loginBtn');
+      const err = document.getElementById('loginErr');
+      err.textContent = ''; btn.disabled = true;
+      try {
+        await api('/panel/api/auth/login', { method: 'POST', body: { password: document.getElementById('loginPassword').value } });
+        document.getElementById('loginPassword').value = '';
+        showApp();
+      } catch (ex) {
+        err.textContent = ex.message;
+      } finally { btn.disabled = false; }
+    };
+    document.getElementById('logoutBtn').onclick = async () => {
+      try { await api('/panel/api/auth/logout', { method: 'POST' }); } catch {}
+      showLogin();
+    };
+
+    function switchTab(name) {
+      state.tab = name;
+      document.querySelectorAll('#tabBar button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+      document.querySelectorAll('main section[id^="tab-"]').forEach(s => s.classList.toggle('hidden', s.id !== 'tab-' + name));
+      if (name === 'profiles') loadProfiles(false);
+      if (name === 'agy-profiles') loadAgyProfiles(false, false);
+      if (name === 'events') loadEvents();
+      if (name === 'snippets') {
+        renderSnippetKeyBar();
+        renderSnippets();
+        if (!state.modelsLoaded) loadModels(false);
+        else renderSnippetModels();
+      }
+      if (name === 'playground' && !state.modelsLoaded) loadModels(false);
+    }
+    document.querySelectorAll('#tabBar button').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
+
+    function startPolling() {
+      stopPolling();
+      state.timer = setInterval(() => {
+        if (!state.autoRefresh) return;
+        loadOverview();
+        if (state.tab === 'events') loadEvents();
+      }, 10000);
+    }
+    function stopPolling() {
+      if (state.timer) { clearInterval(state.timer); state.timer = null; }
+      stopAgyLoginPolling();
+    }
+    document.getElementById('autoRefreshBtn').onclick = () => {
+      state.autoRefresh = !state.autoRefresh;
+      document.getElementById('autoRefreshBtn').textContent = '自动刷新: ' + (state.autoRefresh ? '开' : '关');
+    };
+    document.getElementById('refreshBtn').onclick = () => { refreshAll(); toast('已刷新'); };
+    function refreshAll() {
+      loadOverview();
+      if (state.tab === 'profiles') loadProfiles(false);
+      if (state.tab === 'agy-profiles') loadAgyProfiles(false, false);
+      if (state.tab === 'events') loadEvents();
+    }
+
+    async function loadOverview() {
+      try {
+        const d = await api('/panel/api/overview');
+        state.overview = d;
+        document.getElementById('headerVer').textContent = 'v' + d.version;
+        document.getElementById('docsLink').classList.toggle('hidden', !d.config.enable_docs);
+        const hs = document.getElementById('headerStatus');
+        const ready = d.readiness.status === 'ready';
+        hs.textContent = ready ? '运行正常' : '未就绪';
+        hs.className = 'badge ' + (ready ? 'b-ok' : 'b-err');
+
+        const chk = d.readiness.checks || {};
+        const activeProf = d.readiness.codex ? d.readiness.codex.active_profile : null;
+        const activeAgyProf = d.readiness.agy ? d.readiness.agy.active_profile : null;
+        const rotation = d.readiness.rotation || {};
+        const mode = (r, name) => r?.enabled ? ' · ' + rotationLabel(r) : (name ? ' (' + name + ')' : '');
+        for (const [provider, r] of Object.entries(rotation)) updateRotationStatus(provider, r);
+        document.getElementById('ovProviders').innerHTML =
+          `<span class="badge ${chk.codex ? 'b-ok' : 'b-muted'}">Codex: ${chk.codex ? '就绪' : '未就绪'}${esc(mode(rotation.codex, activeProf))}</span>` +
+          `<span class="badge ${chk.agy ? 'b-ok' : 'b-muted'}">AGY: ${chk.agy ? '就绪' : '未就绪'}${esc(mode(rotation.agy, activeAgyProf))}</span>`;
+        document.getElementById('ovAuthCfg').textContent = Object.entries(d.config.channels).map(([p,c]) =>
+          p.toUpperCase() + (c.enabled ? ' 密钥已配置' : c.api_key_configured ? ' 密钥重复' : ' 未设置密钥')
+        ).join(' · ');
+
+        const agyInfo = d.readiness.agy || {};
+        document.getElementById('ovAgy').innerHTML =
+          `${esc(agyInfo.transport || d.config.agy_transport).toUpperCase()} ` +
+          `<span class="badge ${agyInfo.acp_running ? 'b-ok' : 'b-muted'}">${agyInfo.acp_running ? 'ACP 运行中' : 'ACP 待机'} ${agyInfo.acp_running_count} / ${agyInfo.profiles_enabled ? agyInfo.acp_limit : 1}</span>`;
+        document.getElementById('acpForm').classList.toggle('hidden', !(agyInfo.profiles_enabled && agyInfo.transport === 'acp'));
+        if (!state.concTouched.has('acp')) {
+          document.getElementById('acpAuto').checked = !agyInfo.acp_configured_limit;
+          document.getElementById('acpMax').value = agyInfo.acp_limit;
+        }
+        renderAcpLimit();
+        const canSwitchAgy = !!(agyInfo.profiles_supported && agyInfo.profiles_enabled && !rotation.agy?.enabled);
+        document.getElementById('ovAgyBestWrap').classList.toggle('hidden', !canSwitchAgy);
+        const agyInCooldown = hasAgyCooldown(d.readiness.cooldowns_seconds, activeAgyProf);
+        document.getElementById('ovAgyBestBtn').classList.toggle('btn-primary', !!(state.ovAgyUsageExhausted || agyInCooldown));
+
+        const q = d.readiness.queues || {};
+        document.getElementById('ovQueues').innerHTML = ['codex', 'agy'].map(p =>
+          ['text','image'].map(k => {
+            const slot = q[p][k];
+            return `<div class="row between"><span>${p === 'agy' ? 'AGY' : 'Codex'} · ${k === 'text' ? '文本' : '生图'}</span>
+              <span class="mono">${slot.active} / ${slot.limit}（等 ${slot.waiting}）</span></div>`;
+          }).join('')
+        ).join('');
+
+        const tot = d.stats.totals_7_days || {};
+        document.getElementById('ovTokens7d').textContent = (tot.total_tokens || 0).toLocaleString();
+        document.getElementById('ovReq7d').textContent = `${tot.requests || 0} 次请求（成功 ${tot.success || 0} / 失败 ${tot.failure || 0}）`;
+        document.getElementById('ovTodayDate').textContent = 'UTC ' + (d.stats.today_utc || '');
+
+        const keys = Array.from(new Set([...Object.keys(d.stats.today || {}), ...Object.keys(d.stats.last_7_days || {})])).sort();
+        const sb = document.getElementById('statsBody');
+        sb.innerHTML = keys.length ? keys.map(k => {
+          const t = d.stats.today[k] || {};
+          const w = d.stats.last_7_days[k] || {};
+          return `<tr><td class="mono">${esc(k)}</td><td>${t.success || 0} / ${t.failure || 0}</td><td class="mono">${(t.total_tokens || 0).toLocaleString()}</td><td>${w.requests || 0}</td><td class="mono">${(w.total_tokens || 0).toLocaleString()}</td></tr>`;
+        }).join('') : '<tr><td colspan="5" class="muted">暂无调用记录</td></tr>';
+
+        const cds = Object.entries(d.readiness.cooldowns_seconds || {});
+        document.getElementById('cooldownBody').innerHTML = cds.length ? cds.map(([k, s]) =>
+          `<tr><td class="mono">${esc(k)}</td><td class="mono">${s}s</td><td><button class="btn btn-sm" onclick="resetOneCooldown('${esc(k)}')">清除</button></td></tr>`
+        ).join('') : '<tr><td colspan="3" class="muted">当前无冷却</td></tr>';
+
+        for (const p of ['codex','agy']) {
+          if (state.concTouched.has(p)) continue;
+          document.getElementById(p + 'TextConc').value = q[p].text.limit;
+          document.getElementById(p + 'ImgConc').value = q[p].image.limit;
+        }
+        document.getElementById('initPwdBanner').classList.toggle('hidden', !d.auth.using_initial_password);
+        document.getElementById('envPwdNotice').classList.toggle('hidden', !d.auth.password_managed_by_env);
+        document.getElementById('passwordForm').classList.toggle('hidden', !!d.auth.password_managed_by_env);
+        document.getElementById('configDump').textContent = JSON.stringify(d.config, null, 2);
+
+        renderUpdate(d.update);
+        renderPatrol(d.patrol);
+        renderSnippetKeyBar();
+      } catch (ex) {
+        console.error(ex);
+      }
+    }
+
+    function renderPatrol(p) {
+      const banner = document.getElementById('patrolBanner');
+      if (!p) { banner.classList.add('hidden'); return; }
+      const issues = p.summary ? (p.summary.issues || 0) : 0;
+      if (issues > 0) {
+        document.getElementById('patrolBannerText').innerHTML = `最近一次零额度巡检发现 <strong>${issues}</strong> 个账号异常（掉登录或代理/网络错误）。`;
+        banner.classList.remove('hidden');
+      } else {
+        banner.classList.add('hidden');
+      }
+      const badge = document.getElementById('patrolBadge');
+      if (p.running) {
+        badge.textContent = '巡检中';
+        badge.className = 'badge b-info';
+      } else if (p.enabled) {
+        badge.textContent = `已启用 · 每 ${p.interval_hours}h`;
+        badge.className = 'badge b-ok';
+      } else {
+        badge.textContent = '已禁用';
+        badge.className = 'badge b-muted';
+      }
+      const btn = document.getElementById('runPatrolBtn');
+      if (btn) {
+        btn.disabled = !!p.running;
+        btn.textContent = p.running ? '巡检中...' : '立即巡检';
+      }
+      const finished = p.last_finished_at ? p.last_finished_at.replace('T', ' ').slice(0, 19) + ' UTC' : '尚未执行';
+      const trig = p.last_trigger === 'manual' ? '手动' : (p.last_trigger === 'scheduled' ? '定时' : '-');
+      const dur = typeof p.last_duration_ms === 'number' ? ` · 耗时 ${p.last_duration_ms} ms` : '';
+      const sum = p.summary || { total: 0, ok: 0, issues: 0 };
+      document.getElementById('patrolSummary').innerHTML =
+        `上次巡检：${esc(finished)}（${esc(trig)}${dur}）· 共 ${sum.total} 个，正常 ${sum.ok} 个，异常 ${sum.issues} 个。` +
+        `<br/><span>巡检仅调用官方 <code>agy -p /usage</code> 与 <code>codex login status</code>（零额度消耗，可在 <code>.env</code> 通过 <code>PATROL_INTERVAL_HOURS</code> 调整或设为 <code>0</code> 关闭）。</span>`;
+      const tb = document.getElementById('patrolBody');
+      const rows = p.results || [];
+      if (!rows.length) {
+        tb.innerHTML = `<tr><td colspan="3" class="muted">${p.run_count ? '当前无已配置的 AGY / Codex 账号可巡检' : '尚未执行巡检（服务启动 60 秒后将自动首次巡检，或点击上方「立即巡检」）'}</td></tr>`;
+        return;
+      }
+      const labelMap = {
+        ok: ['b-ok', '正常'],
+        exhausted: ['b-warn', '额度耗尽'],
+        unauthenticated: ['b-err', '未登录'],
+        missing: ['b-err', '目录缺失'],
+        error: ['b-err', '异常'],
+      };
+      tb.innerHTML = rows.map(r => {
+        const [cls, text] = labelMap[r.status] || ['b-muted', r.status || '未知'];
+        return `<tr><td class="mono">${esc(r.key)}</td><td><span class="badge ${cls}">${esc(text)}</span></td><td class="muted">${esc(r.detail || '')}</td></tr>`;
+      }).join('');
+    }
+
+    async function runPatrolNow() {
+      const btn = document.getElementById('runPatrolBtn');
+      if (btn) { btn.disabled = true; btn.textContent = '巡检中...'; }
+      try {
+        toast('正在执行零额度巡检...');
+        const p = await api('/panel/api/patrol/run', { method: 'POST' });
+        renderPatrol(p);
+        toast(p.already_running ? '已有巡检任务在运行中' : `巡检完成：${p.summary.ok}/${p.summary.total} 正常，${p.summary.issues} 异常`);
+        loadOverview();
+      } catch (ex) {
+        toast('巡检失败：' + ex.message);
+        if (btn) { btn.disabled = false; btn.textContent = '立即巡检'; }
+      }
+    }
+
+    function renderUpdate(u) {
+      if (!u) return;
+      const banner = document.getElementById('updateBanner');
+      if (u.update_available && u.latest_version) {
+        document.getElementById('updateBannerText').innerHTML = `发现新版本 <strong>v${esc(u.latest_version)}</strong>（当前 v${esc(u.current_version)}）`;
+        banner.classList.remove('hidden');
+      } else {
+        banner.classList.add('hidden');
+      }
+      const checked = u.last_checked_at ? u.last_checked_at.replace('T', ' ').slice(0, 19) + ' UTC' : '尚未检查';
+      document.getElementById('updateSummary').innerHTML =
+        `仓库：<span class="mono">${esc(u.repo)}</span> · 当前：<span class="mono">v${esc(u.current_version)}</span> · 最新：<span class="mono">${u.latest_version ? 'v' + esc(u.latest_version) : '未知'}</span><br/>` +
+        `上次检查：${esc(checked)}${u.last_check_error ? ' · <span style="color:var(--warn)">检查失败：' + esc(u.last_check_error) + '</span>' : ''}` +
+        (u.updating ? ` · <span style="color:var(--accent)">正在更新：${esc(u.update_stage)}</span>` : '') +
+        (u.last_update_error ? `<br/><span style="color:var(--err)">上次更新失败：${esc(u.last_update_error)}</span>` : '');
+      const notesWrap = document.getElementById('updateNotesWrap');
+      if (u.release_notes) {
+        document.getElementById('updateNotes').textContent = u.release_notes;
+        notesWrap.classList.remove('hidden');
+      } else { notesWrap.classList.add('hidden'); }
+      const btn = document.getElementById('applyUpdateBtn');
+      btn.disabled = !u.can_self_update || u.updating;
+      btn.textContent = u.updating ? '更新中...' : '一键拉取并重启';
+      document.getElementById('selfUpdateReason').textContent = u.can_self_update ? '当前环境满足受控自更新条件（干净 git 仓库 + systemd 托管）。' : (u.self_update_reason || '');
+      document.getElementById('manualCmd').textContent = u.manual_command || '';
+      const logs = document.getElementById('updateLogs');
+      if (u.logs && u.logs.length) { logs.textContent = u.logs.join('\n'); logs.classList.remove('hidden'); }
+      else { logs.classList.add('hidden'); }
+    }
+
+    async function prewarmAgy() {
+      try { toast('正在预热 AGY ACP...'); await api('/panel/api/agy/prewarm', { method: 'POST' }); toast('预热完成'); loadOverview(); }
+      catch (ex) { toast('预热失败：' + ex.message); }
+    }
+    async function cleanupAgy() {
+      try { const r = await api('/panel/api/agy/cleanup', { method: 'POST' }); toast(`已清理 ${r.removed} 个过期会话`); }
+      catch (ex) { toast('清理失败：' + ex.message); }
+    }
+    async function resetAllCooldowns() {
+      try { const r = await api('/panel/api/cooldowns/reset', { method: 'POST' }); toast(`已清除 ${r.cleared.length} 项冷却`); loadOverview(); }
+      catch (ex) { toast(ex.message); }
+    }
+    async function resetOneCooldown(key) {
+      try { await api('/panel/api/cooldowns/' + encodeURIComponent(key) + '/reset', { method: 'POST' }); toast(`已清除 ${key} 冷却`); loadOverview(); }
+      catch (ex) { toast(ex.message); }
+    }
+
+    function rotationLabel(r) {
+      if (!r.enabled) return '手动模式';
+      if (!r.profiles.length) return '轮询中 · 请重新选择账号';
+      const paused = Object.keys(r.paused).length;
+      const summary = `轮询中 · 可用 ${r.available}/${r.profiles.length} · 冷却 ${r.cooling} · 暂停 ${paused}`;
+      if (!r.groups) return summary + (r.next_profile ? ' · 下一个 ' + r.next_profile : '');
+      return summary + ['gemini','claude_gpt'].map(g => {
+        const group = r.groups[g];
+        return ' · ' + (g === 'gemini' ? 'Gemini' : 'Claude/GPT') + ' ' + group.available +
+          (group.next_profile ? ' → ' + group.next_profile : '');
+      }).join('');
+    }
+    function updateRotationStatus(provider, r) {
+      const form = document.getElementById(provider + 'Rotation');
+      const badge = form.querySelector('[data-status]');
+      if (!badge) return;
+      form.rotation = r;
+      badge.className = 'badge ' + (!r.enabled ? 'b-muted' : r.available === r.profiles.length && r.available ? 'b-ok' : 'b-warn');
+      badge.style.whiteSpace = 'normal';
+      badge.textContent = rotationLabel(r);
+      const section = form.closest('section');
+      section.classList.toggle('rotating', r.enabled);
+      const cds = state.overview?.readiness?.cooldowns_seconds || {};
+      for (const el of section.querySelectorAll('[data-cooldown]')) {
+        const key = provider + ':' + el.dataset.cooldown;
+        const parts = [['','整号'], [':gemini','Gemini'], [':claude_gpt','Claude/GPT'], [':default','默认模型']]
+          .filter(([suffix]) => cds[key + suffix])
+          .map(([suffix,label]) => label + ' 冷却 ' + cds[key + suffix] + 's');
+        if (el.tagName !== 'BUTTON') el.textContent = parts.join(' · ');
+        el.classList.toggle('hidden', !parts.length);
+      }
+      for (const el of section.querySelectorAll('[data-health]')) {
+        const reason = r.enabled && r.paused[el.dataset.health];
+        const labels = {login:'登录失效，已暂停', verification:'需要完成账号验证', temporary:'临时异常，稍后自动恢复'};
+        el.textContent = labels[reason] || '';
+        el.classList.toggle('hidden', !reason);
+      }
+      for (const el of section.querySelectorAll('[data-verified]')) {
+        el.classList.toggle('hidden', !r.enabled || r.paused[el.dataset.verified] !== 'verification');
+      }
+    }
+    async function resumeVerified(name) {
+      if (!confirm('已在官方页面完成该账号的验证，允许它恢复轮询吗？')) return;
+      try {
+        await api('/panel/api/agy/profiles/' + encodeURIComponent(name) + '/verified', {method: 'POST'});
+        toast('账号已恢复轮询'); loadOverview();
+      } catch (ex) { toast(ex.message); }
+    }
+    function renderRotation(provider, data) {
+      const form = document.getElementById(provider + 'Rotation');
+      const r = data.rotation;
+      form.classList.toggle('hidden', !r);
+      if (!r) return;
+      const label = provider === 'codex' ? 'Codex' : 'AGY';
+      const members = data.profiles.map(p => `
+        <label><input type="checkbox" name="profile" value="${esc(p.name)}" ${r.profiles.includes(p.name) ? 'checked' : ''}>
+          <span class="mono">${esc(p.name)}</span>
+        </label>`).join('');
+      form.innerHTML = `
+        <div class="row between">
+          <div class="row"><h3>${label} 自动轮询</h3><span data-status role="status"></span></div>
+          <label><input name="enabled" type="checkbox" ${r.enabled ? 'checked' : ''}>启用自动轮询</label>
+        </div>
+        <div class="row rotation-list" role="group" aria-label="参与轮询的账号">
+          ${members || '<span class="muted">请先在下方创建并登录账号。</span>'}
+        </div>
+        <div class="row between">
+          <p class="muted">按名称轮询。额度冷却到期自动重试，登录失效后暂停。${provider === 'agy' ? '额度分组独立，箭头表示下一账号。重新登录后可刷新额度。' : '重新登录后可点击「探测登录态」。'}</p>
+          <button type="submit" class="btn btn-sm btn-primary">保存轮询设置</button>
+        </div>`;
+      updateRotationStatus(provider, r);
+      form.onsubmit = async event => {
+        event.preventDefault();
+        const fields = new FormData(form);
+        const enabled = fields.has('enabled');
+        const profiles = fields.getAll('profile');
+        if (enabled && !profiles.length) { toast('请至少选择一个参与轮询的账号'); return; }
+        const button = form.querySelector('button');
+        button.disabled = true;
+        try {
+          const saved = await api('/panel/api/settings/rotation', {method: 'POST', body: {provider, enabled, profiles}});
+          updateRotationStatus(provider, saved);
+          toast(label + (enabled ? ' 轮询设置已保存' : ' 已恢复手动模式'));
+          loadOverview();
+        } catch (ex) { toast(ex.message); }
+        finally { button.disabled = false; }
+      };
+    }
+
+    async function loadProfiles(checkLogin) {
+      try {
+        const d = await api('/panel/api/profiles' + (checkLogin ? '?check_login=true' : ''));
+        renderRotation('codex', d);
+        document.getElementById('profilesDir').textContent = d.profiles_dir || '未启用';
+        const tb = document.getElementById('profilesBody');
+        document.getElementById('codexNextBtn').classList.toggle('hidden', !d.enabled);
+        if (!d.enabled) { tb.innerHTML = '<tr><td colspan="4" class="muted">Codex Profile 存储已禁用（STATE_DIR 与 CODEX_PROFILES_DIR 均为空）</td></tr>'; return; }
+        tb.innerHTML = d.profiles.length ? d.profiles.map(p => {
+          const authBadge = p.logged_in === null ? '<span class="badge b-muted">未探测</span>'
+            : (p.logged_in ? `<span class="badge b-ok">${esc(p.login_status || '已登录')}</span>` : '<span class="badge b-warn">未登录</span>');
+          const actBadge = p.active ? '<span class="badge b-info">手动默认</span> ' : '';
+          const cdBadge = cooldownBadge(p);
+          return `<tr>
+            <td class="mono">${actBadge}${esc(p.name)}</td>
+            <td>${authBadge}${cdBadge}</td>
+            <td><code class="mono">${esc(p.login_command)}</code> <button class="btn btn-sm" onclick="copyText('${esc(p.login_command)}')">复制</button></td>
+            <td class="row">
+              ${p.active ? '' : `<button class="btn btn-sm btn-primary manual-only" onclick="activateProfile('${esc(p.name)}')">切换</button>`}
+              <button class="btn btn-sm btn-danger" onclick="deleteProfile('${esc(p.name)}', ${p.active})">删除</button>
+            </td>
+          </tr>`;
+        }).join('') : '<tr><td colspan="4" class="muted">暂无 Profile，请在上方创建一个。</td></tr>';
+        updateRotationStatus('codex', d.rotation);
+      } catch (ex) { toast(ex.message); }
+    }
+    document.getElementById('createProfileForm').onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        await api('/panel/api/profiles', { method: 'POST', body: { name: document.getElementById('newProfileName').value.trim(), activate: document.getElementById('newProfileActivate').checked } });
+        document.getElementById('newProfileName').value = '';
+        toast('Profile 已创建'); loadProfiles(false); loadOverview();
+      } catch (ex) { toast(ex.message); }
+    };
+    async function activateProfile(name) {
+      try { await api('/panel/api/profiles/' + encodeURIComponent(name) + '/activate', { method: 'POST' }); toast(`已切换到 ${name}`); loadProfiles(false); loadOverview(); }
+      catch (ex) { toast(ex.message); }
+    }
+    async function deactivateProfile() {
+      try { await api('/panel/api/profiles/deactivate', { method: 'POST' }); toast('已停用当前 Profile'); loadProfiles(false); loadOverview(); }
+      catch (ex) { toast(ex.message); }
+    }
+    async function switchNextCodexProfile() {
+      const btn = document.getElementById('codexNextBtn');
+      if (btn) btn.disabled = true;
+      try {
+        const r = await api('/panel/api/profiles/activate-next', { method: 'POST' });
+        toast(`已从 ${r.previous_profile || '无'} 切换至 ${r.profile.name}`);
+        loadProfiles(false);
+        loadOverview();
+      } catch (ex) { toast(ex.message); }
+      finally { if (btn) btn.disabled = false; }
+    }
+    function confirmProfileDelete(provider, name, active) {
+      const r = document.getElementById(provider + 'Rotation').rotation;
+      const member = r?.enabled && r.profiles.includes(name);
+      if (member && r.profiles.length === 1) {
+        toast('这是最后一个轮询账号。请先添加其他成员或停用轮询。');
+        return null;
+      }
+      const warning = (member ? '该账号正在参与轮询，删除后将移出轮询。' : '') +
+        (active ? '该账号是当前手动默认账号。' : '');
+      if (!confirm(warning + '确定删除 ' + name + ' 及其独立登录目录吗？')) return null;
+      return member || active ? '?force=true' : '';
+    }
+    async function deleteProfile(name, active) {
+      const suffix = confirmProfileDelete('codex', name, active);
+      if (suffix === null) return;
+      try { await api('/panel/api/profiles/' + encodeURIComponent(name) + suffix, { method: 'DELETE' }); toast(`已删除 ${name}`); loadProfiles(false); loadOverview(); }
+      catch (ex) { toast(ex.message); }
+    }
+
+    function formatResetTime(iso) {
+      if (!iso) return '';
+      try {
+        const dt = new Date(iso);
+        if (Number.isNaN(dt.getTime())) return iso;
+        const diffSec = Math.round((dt.getTime() - Date.now()) / 1000);
+        if (diffSec <= 0) return '即将重置';
+        const hrs = Math.floor(diffSec / 3600);
+        const mins = Math.floor((diffSec % 3600) / 60);
+        if (hrs >= 24) {
+          const days = Math.floor(hrs / 24);
+          return `${days}天${hrs % 24}小时后重置`;
+        }
+        return hrs > 0 ? `${hrs}小时${mins}分后重置` : `${Math.max(1, mins)}分钟后重置`;
+      } catch {
+        return iso;
+      }
+    }
+
+    function renderUsageBars(usage, compact) {
+      if (!usage) return '<span class="muted">未查询</span>';
+      if (!usage.ok) {
+        const label = usage.authenticated === false ? '未登录' : '查询失败';
+        return `<span class="badge b-warn">${label}</span> <span class="muted">${esc(usage.error || '')}</span>`;
+      }
+      const groups = usage.groups || [];
+      if (!groups.length) return '<span class="muted">未返回额度桶</span>';
+      const inner = groups.map(g => {
+        const rows = (g.buckets || []).map(b => {
+          const win = b.window || b.name || 'quota';
+          if (b.disabled) {
+            return `<div class="quota-row"><div class="quota-meta"><span>${esc(win)}</span><span class="badge b-muted">不可用</span></div><div class="bar disabled"><span style="width:100%;"></span></div></div>`;
+          }
+          const pct = typeof b.remaining_percent === 'number' ? Math.max(0, Math.min(100, b.remaining_percent)) : null;
+          const cls = pct === null ? 'disabled' : (pct <= 10 ? 'err' : (pct <= 30 ? 'warn' : ''));
+          const resetText = formatResetTime(b.reset_time);
+          return `<div class="quota-row"><div class="quota-meta"><span>${esc(win)}</span><span class="mono">${pct !== null ? pct + '%' : 'n/a'}${resetText ? ' · ' + esc(resetText) : ''}</span></div><div class="bar ${cls}"><span style="width:${pct !== null ? pct : 0}%;"></span></div></div>`;
+        }).join('');
+        return `<div class="quota-group"><div class="quota-title">${esc(g.name || 'Models')}</div>${rows}</div>`;
+      }).join('');
+      return compact ? inner : `<div class="grid g2">${inner}</div>`;
+    }
+
+    function hasAgyCooldown(cooldowns, activeProfile) {
+      const map = cooldowns || {};
+      const base = activeProfile ? 'agy:' + activeProfile : 'agy';
+      const sep = activeProfile ? ':' : '::';
+      return ['', sep + 'gemini', sep + 'claude_gpt', sep + 'default'].some(suffix => (map[base + suffix] || 0) > 0);
+    }
+
+    async function loadOverviewAgyUsage(force) {
+      const btn = document.getElementById('refreshOvUsageBtn');
+      const body = document.getElementById('ovAgyUsageBody');
+      const meta = document.getElementById('ovAgyUsageMeta');
+      if (btn) btn.disabled = true;
+      if (force) body.innerHTML = '<span class="muted">正在调用官方 <code>agy -p /usage</code>...</span>';
+      try {
+        const d = await api('/panel/api/agy/usage' + (force ? '?force_refresh=true' : ''));
+        state.ovAgyUsageLoaded = true;
+        const targetLabel = d.profile ? `Profile: ${d.profile}` : '宿主机单账号';
+        const ts = d.updated_at ? d.updated_at.replace('T', ' ').slice(0, 19) + ' UTC' : '';
+        meta.textContent = `${targetLabel}${d.cached ? ' · 缓存命中' : ' · 实时拉取'}${ts ? ' · ' + ts : ''}`;
+        body.innerHTML = renderUsageBars(d, false);
+        const bestBtn = document.getElementById('ovAgyBestBtn');
+        const exhausted = !!(d.ok && (d.groups || []).some(g => (g.buckets || []).some(b => !b.disabled && typeof b.remaining_fraction === 'number' && b.remaining_fraction <= 0.001)));
+        state.ovAgyUsageExhausted = exhausted;
+        if (bestBtn) {
+          const activeAgy = state.overview?.readiness?.agy?.active_profile;
+          const inCd = hasAgyCooldown(state.overview?.readiness?.cooldowns_seconds, activeAgy);
+          bestBtn.classList.toggle('btn-primary', exhausted || inCd);
+        }
+        if (force) toast(d.ok ? 'AGY 额度已刷新' : 'AGY 额度查询失败');
+      } catch (ex) {
+        state.ovAgyUsageLoaded = true;
+        body.innerHTML = `<span class="muted">${esc(ex.message)}</span>`;
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    function cooldownBadge(p) {
+      return ` <span class="badge b-warn hidden" data-health="${esc(p.name)}"></span> <span data-cooldown="${esc(p.name)}" class="badge b-warn ${p.cooldown_seconds ? '' : 'hidden'}">冷却 ${p.cooldown_seconds}s</span>`;
+    }
+    async function loadAgyProfiles(includeUsage, forceUsage) {
+      const btn = document.getElementById('agyRefreshUsageBtn');
+      if (btn && includeUsage) btn.disabled = true;
+      try {
+        const qs = includeUsage ? `?include_usage=true${forceUsage ? '&force_usage=true' : ''}` : '';
+        const d = await api('/panel/api/agy/profiles' + qs);
+        renderRotation('agy', d);
+        document.getElementById('agyProfilesDir').textContent = d.profiles_dir || '未启用';
+        const notice = document.getElementById('agyProfilesNotice');
+        const form = document.getElementById('createAgyProfileForm');
+        const tb = document.getElementById('agyProfilesBody');
+        const bestWrap = document.getElementById('agyBestWrap');
+        if (!d.supported || !d.enabled) {
+          bestWrap.classList.add('hidden');
+          notice.innerHTML = `<span>${esc(d.reason || '当前环境未启用 AGY 多 Profile 隔离。')}</span>` +
+            `<button class="btn btn-sm" type="button" onclick="switchTab('overview')">查看总览实时额度</button>`;
+          notice.classList.remove('hidden');
+          form.classList.add('hidden');
+          tb.innerHTML = '<tr><td colspan="4" class="muted">当前环境不可用（Windows 下请使用宿主机单账号并在「总览」查看实时额度）。</td></tr>';
+          return;
+        }
+        bestWrap.classList.remove('hidden');
+        notice.classList.add('hidden');
+        form.classList.remove('hidden');
+        tb.innerHTML = d.profiles.length ? d.profiles.map(p => {
+          const actBadge = p.active ? '<span class="badge b-info">手动默认</span> ' : '';
+          const acpBadge = p.acp_running ? '<span class="badge b-ok">ACP 运行中</span> ' : '<span class="badge b-muted">ACP 待机</span> ';
+          const cdBadge = cooldownBadge(p);
+          const proxyText = p.has_proxy ? `<span class="mono">${esc(p.proxy)}</span>` : '<span class="muted">直连</span>';
+          const encName = esc(p.name);
+          return `<tr>
+            <td>
+              <div class="mono" style="margin-bottom:4px;">${actBadge}${encName}</div>
+              <div>${acpBadge}${cdBadge}</div>
+              <div class="muted" style="margin-top:4px;font-size:11.5px;">CLI: <code>${esc(p.login_command)}</code> <button class="btn btn-sm" style="padding:1px 6px;font-size:11px;" type="button" onclick="copyText('${esc(p.login_command)}')">复制</button></div>
+            </td>
+            <td>
+              <div style="margin-bottom:6px;">${proxyText}</div>
+              <div class="row" style="gap:6px;">
+                <button class="btn btn-sm" type="button" onclick="editAgyProxy('${encName}', '${esc(p.proxy || '')}')">改代理</button>
+                ${p.has_proxy ? `<button class="btn btn-sm" type="button" onclick="testAgyProxy('${encName}')">测连通</button>` : ''}
+              </div>
+            </td>
+            <td>
+              ${renderUsageBars(p.usage, true)}
+              <div style="margin-top:6px;"><button class="btn btn-sm" type="button" onclick="refreshOneAgyUsage('${encName}')">查额度</button></div>
+            </td>
+            <td>
+              <div class="row" style="gap:6px;">
+                ${p.active ? '' : `<button class="btn btn-sm btn-primary manual-only" type="button" onclick="activateAgyProfile('${encName}')">切换</button>`}
+                <button class="btn btn-sm hidden" data-verified="${encName}" type="button" onclick="resumeVerified('${encName}')">已完成验证，恢复轮询</button>
+                <button class="btn btn-sm" type="button" onclick="startAgyLogin('${encName}')">登录向导</button>
+                <button class="btn btn-sm ${p.cooldown_seconds ? '' : 'hidden'}" data-cooldown="${encName}" type="button" onclick="resetOneCooldown('agy:${encName}')">清冷却</button>
+                <button class="btn btn-sm btn-danger" type="button" onclick="deleteAgyProfile('${encName}', ${p.active})">删除</button>
+              </div>
+            </td>
+          </tr>`;
+        }).join('') : '<tr><td colspan="4" class="muted">暂无 AGY Profile，请在上方创建一个。</td></tr>';
+        updateRotationStatus('agy', d.rotation);
+        if (includeUsage) toast('已刷新全部 AGY Profile 额度');
+      } catch (ex) {
+        toast(ex.message);
+      } finally {
+        if (btn && includeUsage) btn.disabled = false;
+      }
+    }
+
+    document.getElementById('createAgyProfileForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const name = document.getElementById('newAgyProfileName').value.trim();
+      const proxy_url = document.getElementById('newAgyProfileProxy').value.trim();
+      const activate = document.getElementById('newAgyProfileActivate').checked;
+      try {
+        await api('/panel/api/agy/profiles', { method: 'POST', body: { name, proxy_url, activate } });
+        document.getElementById('newAgyProfileName').value = '';
+        document.getElementById('newAgyProfileProxy').value = '';
+        toast('AGY Profile 已创建');
+        loadAgyProfiles(false, false);
+        loadOverview();
+      } catch (ex) { toast(ex.message); }
+    };
+
+    async function activateAgyProfile(name) {
+      try {
+        await api('/panel/api/agy/profiles/' + encodeURIComponent(name) + '/activate', { method: 'POST' });
+        toast(`已切换到 AGY Profile: ${name}`);
+        loadAgyProfiles(false, false);
+        loadOverview();
+        loadOverviewAgyUsage(false);
+      } catch (ex) { toast(ex.message); }
+    }
+
+    async function deactivateAgyProfile() {
+      try {
+        await api('/panel/api/agy/profiles/deactivate', { method: 'POST' });
+        toast('已停用当前 AGY Profile');
+        loadAgyProfiles(false, false);
+        loadOverview();
+      } catch (ex) { toast(ex.message); }
+    }
+
+    async function switchBestAgyProfile(groupSelectId, btnId) {
+      const group = (document.getElementById(groupSelectId)?.value || 'all').trim();
+      const btn = document.getElementById(btnId);
+      const prevText = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '切换中...'; }
+      try {
+        const r = await api('/panel/api/agy/profiles/activate-best', {
+          method: 'POST',
+          body: { group, force_refresh: false },
+        });
+        toast(`已从 ${r.previous_profile || '无'} 切换至 ${r.profile.name}（${r.group}：${r.remaining_percent}%${r.refreshed ? '，已刷新' : ''}）`);
+        loadOverview();
+        loadOverviewAgyUsage(false);
+        if (state.tab === 'agy-profiles') loadAgyProfiles(false, false);
+      } catch (ex) {
+        toast(ex.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = prevText || '切至余量最高'; }
+      }
+    }
+
+    async function editAgyProxy(name, currentMasked) {
+      const next = prompt(`设置 AGY Profile "${name}" 的代理地址（支持 http/https/socks5/socks5h；留空恢复直连）：`, currentMasked || '');
+      if (next === null) return;
+      try {
+        await api('/panel/api/agy/profiles/' + encodeURIComponent(name) + '/proxy', { method: 'POST', body: { proxy_url: next.trim() } });
+        toast(next.trim() ? '代理已更新（已重启该 Profile 的空闲 ACP）' : '已清除代理，恢复直连');
+        loadAgyProfiles(false, false);
+      } catch (ex) { toast(ex.message); }
+    }
+
+    async function testAgyProxy(name) {
+      try {
+        toast(`正在测试 ${name} 代理端口连通性...`);
+        const r = await api('/panel/api/agy/profiles/' + encodeURIComponent(name) + '/proxy/test', { method: 'POST' });
+        toast(r.ok ? `代理可达：${r.proxy}（${r.latency_ms} ms）` : `代理不可达：${r.error || '连接失败'}`);
+      } catch (ex) { toast(ex.message); }
+    }
+
+    async function refreshOneAgyUsage(name) {
+      try {
+        toast(`正在查询 ${name} 实时额度...`);
+        const r = await api('/panel/api/agy/usage?force_refresh=true&profile=' + encodeURIComponent(name));
+        toast(r.ok ? `${name} 额度已更新` : `${name} 额度查询失败：${r.error || ''}`);
+        loadAgyProfiles(false, false);
+        loadOverviewAgyUsage(false);
+      } catch (ex) { toast(ex.message); }
+    }
+
+    async function deleteAgyProfile(name, active) {
+      const suffix = confirmProfileDelete('agy', name, active);
+      if (suffix === null) return;
+      try {
+        await api('/panel/api/agy/profiles/' + encodeURIComponent(name) + suffix, { method: 'DELETE' });
+        if (state.agyLoginProfile === name) closeAgyLoginWizard();
+        toast(`已删除 ${name}`);
+        loadAgyProfiles(false, false);
+        loadOverview();
+      } catch (ex) { toast(ex.message); }
+    }
+
+    function stopAgyLoginPolling() {
+      if (state.agyLoginTimer) { clearInterval(state.agyLoginTimer); state.agyLoginTimer = null; }
+    }
+
+    function closeAgyLoginWizard() {
+      stopAgyLoginPolling();
+      state.agyLoginProfile = '';
+      state.agyLoginUrl = '';
+      document.getElementById('agyLoginWizard').classList.add('hidden');
+      document.getElementById('agyWizCode').value = '';
+    }
+
+    function renderAgyLoginState(snap) {
+      document.getElementById('agyWizProfile').textContent = snap.profile || state.agyLoginProfile;
+      const statusEl = document.getElementById('agyWizStatus');
+      const urlWrap = document.getElementById('agyWizUrlWrap');
+      const codeWrap = document.getElementById('agyWizCodeWrap');
+      const logEl = document.getElementById('agyWizLog');
+      if (snap.auth_url) {
+        state.agyLoginUrl = snap.auth_url;
+        document.getElementById('agyWizUrlLink').href = snap.auth_url;
+        document.getElementById('agyWizUrlText').textContent = snap.auth_url;
+        urlWrap.classList.remove('hidden');
+      } else {
+        urlWrap.classList.add('hidden');
+      }
+      if (snap.output_tail) {
+        logEl.textContent = snap.output_tail;
+        logEl.classList.remove('hidden');
+      } else {
+        logEl.classList.add('hidden');
+      }
+      if (snap.done) {
+        stopAgyLoginPolling();
+        codeWrap.classList.add('hidden');
+        if (snap.returncode === 0) {
+          statusEl.innerHTML = '<span class="badge b-ok">登录成功</span> 官方 CLI 已完成授权，正在刷新额度...';
+          toast(`${snap.profile} 登录成功`);
+          loadAgyProfiles(true, true);
+          loadOverview();
+          loadOverviewAgyUsage(true);
+        } else {
+          statusEl.innerHTML = `<span class="badge b-err">已退出 (rc=${esc(snap.returncode)})</span> 请检查下方输出或重新发起登录。`;
+        }
+      } else {
+        codeWrap.classList.remove('hidden');
+        statusEl.textContent = snap.auth_url
+          ? '请打开上方链接完成 Google 授权，并将授权码粘贴到下方。'
+          : '正在等待官方 CLI 输出授权链接...';
+      }
+    }
+
+    async function startAgyLogin(name) {
+      stopAgyLoginPolling();
+      state.agyLoginProfile = name;
+      state.agyLoginUrl = '';
+      document.getElementById('agyWizCode').value = '';
+      document.getElementById('agyWizProfile').textContent = name;
+      document.getElementById('agyWizStatus').textContent = '正在启动官方 agy acp --login 会话...';
+      document.getElementById('agyWizUrlWrap').classList.add('hidden');
+      document.getElementById('agyWizLog').classList.add('hidden');
+      document.getElementById('agyLoginWizard').classList.remove('hidden');
+      try {
+        const snap = await api('/panel/api/agy/profiles/' + encodeURIComponent(name) + '/login/start', { method: 'POST' });
+        renderAgyLoginState(snap);
+        if (!snap.done) {
+          state.agyLoginTimer = setInterval(async () => {
+            if (!state.agyLoginProfile) { stopAgyLoginPolling(); return; }
+            try {
+              const cur = await api('/panel/api/agy/profiles/' + encodeURIComponent(state.agyLoginProfile) + '/login/status');
+              renderAgyLoginState(cur);
+            } catch {
+              stopAgyLoginPolling();
+            }
+          }, 2500);
+        }
+      } catch (ex) {
+        document.getElementById('agyWizStatus').innerHTML = `<span style="color:var(--err)">启动失败：${esc(ex.message)}</span>`;
+        toast('启动登录向导失败：' + ex.message);
+      }
+    }
+
+    document.getElementById('agyLoginFinishForm').onsubmit = async (e) => {
+      e.preventDefault();
+      if (!state.agyLoginProfile) return;
+      const codeInput = document.getElementById('agyWizCode');
+      const btn = document.getElementById('agyWizSubmitBtn');
+      const code = codeInput.value.trim();
+      if (!code) return;
+      btn.disabled = true;
+      try {
+        const snap = await api('/panel/api/agy/profiles/' + encodeURIComponent(state.agyLoginProfile) + '/login/finish', {
+          method: 'POST',
+          body: { code },
+        });
+        codeInput.value = '';
+        renderAgyLoginState(snap);
+      } catch (ex) {
+        toast('提交失败：' + ex.message);
+      } finally {
+        btn.disabled = false;
+      }
+    };
+
+    async function cancelAgyLogin() {
+      const name = state.agyLoginProfile;
+      closeAgyLoginWizard();
+      if (!name) return;
+      try {
+        await api('/panel/api/agy/profiles/' + encodeURIComponent(name) + '/login/cancel', { method: 'POST' });
+        toast('已取消登录会话');
+      } catch {}
+    }
+
+    function setPgMode(mode) {
+      document.getElementById('pgChatPane').classList.toggle('hidden', mode !== 'chat');
+      document.getElementById('pgImagePane').classList.toggle('hidden', mode !== 'image');
+      document.getElementById('pgModeChat').classList.toggle('btn-primary', mode === 'chat');
+      document.getElementById('pgModeImage').classList.toggle('btn-primary', mode === 'image');
+    }
+    const pgProvider = document.getElementById('pgProvider');
+    function renderPlaygroundModels() {
+      const models = (state.modelsData?.models || []).filter(m => m.provider === pgProvider.value);
+      document.getElementById('modelOptions').innerHTML = '<option value="auto"></option>' +
+        models.map(m => `<option value="${esc(m.id)}">${esc(m.display_name)}</option>`).join('');
+    }
+    pgProvider.onchange = () => {
+      document.getElementById('pgChatModel').value = 'auto';
+      document.getElementById('pgImgModel').value = 'auto';
+      renderPlaygroundModels();
+    };
+    async function loadModels(force) {
+      try {
+        const d = await api('/panel/api/models' + (force ? '?force_refresh=true' : ''));
+        state.modelsLoaded = true;
+        state.modelsData = d;
+        renderPlaygroundModels();
+        renderSnippetModels();
+        if (force) toast(`已加载 ${(d.models || []).length} 个模型`);
+      } catch (ex) { toast(ex.message); }
+    }
+    async function runPlaygroundChat() {
+      const prompt = document.getElementById('pgPrompt').value.trim();
+      if (!prompt) return;
+      const btn = document.getElementById('pgSendChat');
+      const meta = document.getElementById('pgChatMeta');
+      const out = document.getElementById('pgChatOut');
+      const tw = document.getElementById('pgThoughtWrap');
+      btn.disabled = true; meta.textContent = '请求中...'; out.classList.add('hidden'); tw.classList.add('hidden');
+      try {
+        const r = await api('/panel/api/playground/chat', {
+          method: 'POST',
+          body: {
+            provider: pgProvider.value,
+            model: document.getElementById('pgChatModel').value.trim() || 'auto',
+            system: document.getElementById('pgSystem').value.trim() || null,
+            reasoning_effort: document.getElementById('pgEffort').value || null,
+            prompt,
+          },
+        });
+        meta.textContent = `${r.provider}${r.profile ? '(' + r.profile + ')' : ''} · ${r.model} · ${r.elapsed_ms} ms · ${r.usage.total_tokens} tokens`;
+        if (r.reasoning && r.reasoning.trim()) {
+          document.getElementById('pgThought').textContent = r.reasoning;
+          tw.classList.remove('hidden');
+        }
+        out.textContent = r.content;
+        out.classList.remove('hidden');
+        loadOverview();
+      } catch (ex) { meta.textContent = '失败：' + ex.message; }
+      finally { btn.disabled = false; }
+    }
+    async function runPlaygroundImage() {
+      const prompt = document.getElementById('pgImgPrompt').value.trim();
+      if (!prompt) return;
+      const btn = document.getElementById('pgSendImg');
+      const meta = document.getElementById('pgImgMeta');
+      const wrap = document.getElementById('pgImgOutWrap');
+      btn.disabled = true; meta.textContent = '生成中（通常需要 20–40 秒）...'; wrap.classList.add('hidden');
+      try {
+        const r = await api('/panel/api/playground/image', {
+          method: 'POST',
+          body: { provider: pgProvider.value, model: document.getElementById('pgImgModel').value.trim() || 'auto', size: document.getElementById('pgImgSize').value, prompt },
+        });
+        meta.textContent = `${r.provider} · ${r.size} · ${r.elapsed_ms} ms`;
+        document.getElementById('pgImgOut').src = r.data_url;
+        wrap.classList.remove('hidden');
+        loadOverview();
+      } catch (ex) { meta.textContent = '失败：' + ex.message; }
+      finally { btn.disabled = false; }
+    }
+
+    const snipProvider = document.getElementById('snipProvider');
+    function clearClientKey() {
+      state.keyGeneration++;
+      state.revealedApiKey = '';
+      state.showApiKey = false;
+      state.useRealKeyInSnippets = false;
+      document.getElementById('snipUseRealKey').checked = false;
+      renderSnippetKeyBar();
+      renderSnippets();
+    }
+    snipProvider.onchange = () => { clearClientKey(); renderSnippetModels(); };
+    async function ensureRevealedClientKey() {
+      if (state.revealedApiKey) return state.revealedApiKey;
+      const generation = state.keyGeneration;
+      const r = await api('/panel/api/client-key/reveal?provider=' + snipProvider.value, { method: 'POST' });
+      if (generation !== state.keyGeneration || r.provider !== snipProvider.value) throw new Error('接入渠道已切换');
+      state.revealedApiKey = r.api_key || '';
+      return state.revealedApiKey;
+    }
+
+    function renderSnippetKeyBar() {
+      const base = window.location.origin + '/' + snipProvider.value;
+      document.getElementById('snipKeyLabel').textContent = snipProvider.value.toUpperCase() + '_API_KEY';
+      const oa = document.getElementById('snipOpenaiBase');
+      const an = document.getElementById('snipAnthropicBase');
+      if (oa) oa.textContent = base + '/v1';
+      if (an) an.textContent = base;
+      const cfg = state.overview?.config?.channels?.[snipProvider.value];
+      const keyEl = document.getElementById('snipKeyVal');
+      const acts = document.getElementById('snipKeyActions');
+      const toggleBtn = document.getElementById('snipToggleKeyBtn');
+      if (!keyEl || !acts) return;
+      if (!cfg) { keyEl.textContent = '加载中...'; return; }
+      if (!cfg.enabled) {
+        keyEl.textContent = cfg.api_key_configured ? '两个渠道的密钥必须不同' : '未设置，请在 .env 配置后重启';
+        acts.classList.add('hidden');
+        return;
+      }
+      acts.classList.remove('hidden');
+      keyEl.textContent = (state.showApiKey && state.revealedApiKey) ? state.revealedApiKey : (cfg.api_key_masked || '********');
+      if (toggleBtn) toggleBtn.textContent = state.showApiKey ? '隐藏密钥' : '显示密钥';
+    }
+
+    async function toggleClientKeyReveal() {
+      try {
+        if (!state.showApiKey) await ensureRevealedClientKey();
+        state.showApiKey = !state.showApiKey;
+        renderSnippetKeyBar();
+      } catch (ex) { toast('读取密钥失败：' + ex.message); }
+    }
+
+    async function copyClientKey() {
+      try {
+        const key = await ensureRevealedClientKey();
+        if (!key) { toast('当前未设置 API_KEY'); return; }
+        await copyText(key);
+      } catch (ex) { toast('复制失败：' + ex.message); }
+    }
+
+    async function toggleSnippetsRealKey(checked) {
+      if (checked) {
+        try {
+          await ensureRevealedClientKey();
+          state.useRealKeyInSnippets = true;
+        } catch (ex) {
+          toast('读取密钥失败：' + ex.message);
+          document.getElementById('snipUseRealKey').checked = false;
+          state.useRealKeyInSnippets = false;
+        }
+      } else {
+        state.useRealKeyInSnippets = false;
+      }
+      renderSnippets();
+    }
+
+    function renderSnippetModels() {
+      const box = document.getElementById('snipModelsBody');
+      if (!box) return;
+      const d = state.modelsData;
+      if (!d) { box.textContent = '正在加载模型目录...'; return; }
+      const models = (d.models || []).filter(m => m.provider === snipProvider.value);
+      if (!models.length) { box.textContent = '暂无可用模型'; return; }
+      const byProv = {};
+      models.forEach(m => {
+        const p = m.provider || 'other';
+        if (!byProv[p]) byProv[p] = [];
+        byProv[p].push(m);
+      });
+      const meta = d.providers || {};
+      const srcLabel = { live: ['b-ok', '实时'], cache: ['b-info', '缓存'], fallback: ['b-warn', '兜底'] };
+      box.innerHTML = Object.keys(byProv).sort().map(prov => {
+        const pm = meta[prov] || {};
+        const [cls, txt] = srcLabel[pm.source] || ['b-muted', pm.source || '未知'];
+        const profNote = pm.profile ? ` (${esc(pm.profile)})` : '';
+        const chips = byProv[prov].map(m =>
+          `<button class="model-chip" type="button" title="${esc(m.display_name || m.id)}" onclick="copyText('${esc(m.id)}')">${esc(m.id)}</button>`
+        ).join('');
+        return `<div style="margin-bottom:10px;"><div class="row" style="gap:6px;"><strong class="mono">${esc(prov.toUpperCase())}${profNote}</strong><span class="badge ${cls}">${txt}</span>${pm.error ? `<span class="muted">${esc(pm.error)}</span>` : ''}</div><div class="chip-list">${chips}</div></div>`;
+      }).join('');
+    }
+
+    function renderSnippets() {
+      const base = window.location.origin + '/' + snipProvider.value;
+      const model = snipProvider.value === 'codex' ? 'gpt-6.3-astra' : 'gemini-4-carbon-medium';
+      const apiKey = (state.useRealKeyInSnippets && state.revealedApiKey) ? state.revealedApiKey : 'YOUR_API_KEY';
+      const items = [
+        {
+          title: 'New API / One API 下游渠道接入',
+          code: `渠道类型: OpenAI 兼容 / 自定义渠道\n代理地址 (Base URL): ${base}\n密钥 (API Key): ${apiKey}\n推荐模型: ${model}\n仅使用所选渠道的账号和额度。`,
+        },
+        {
+          title: 'Codex CLI (~/.codex/config.toml)',
+          code: `model_provider = "local_gw"\nmodel = "${model}"\n\n[model_providers.local_gw]\nname = "codex-agy-api"\nbase_url = "${base}/v1"\nenv_key = "LOCAL_${snipProvider.value.toUpperCase()}_KEY"\nwire_api = "responses"`,
+        },
+        {
+          title: 'OpenAI Python SDK（含流式 usage）',
+          code: `from openai import OpenAI\n\nclient = OpenAI(base_url="${base}/v1", api_key="${apiKey}")\nstream = client.chat.completions.create(\n    model="${model}",\n    messages=[{"role": "user", "content": "Hello!"}],\n    stream=True,\n    stream_options={"include_usage": True},\n)\nfor chunk in stream:\n    if chunk.choices and chunk.choices[0].delta.content:\n        print(chunk.choices[0].delta.content, end="", flush=True)\n    if chunk.usage:\n        print("\\nUsage:", chunk.usage)`,
+        },
+        {
+          title: 'Anthropic Python SDK',
+          code: `import anthropic\n\nclient = anthropic.Anthropic(base_url="${base}", api_key="${apiKey}")\nmsg = client.messages.create(\n    model="${model}",\n    max_tokens=1024,\n    messages=[{"role": "user", "content": "Hello!"}],\n)\nprint(msg.content[0].text)`,
+        },
+        {
+          title: 'curl（对话 & 生图）',
+          code: `curl ${base}/v1/chat/completions \\\n  -H "Authorization: Bearer ${apiKey}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"${model}","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"Hi"}]}'\n\ncurl -X POST ${base}/v1/images/raw \\\n  -H "Authorization: Bearer ${apiKey}" \\\n  -F "prompt=极简白色背景上的火箭图标" \\\n  --output out.png`,
+        },
+      ];
+      document.getElementById('snippetGrid').innerHTML = items.map((it, idx) =>
+        `<div class="card"><div class="row between" style="margin-bottom:8px;"><h3 style="margin:0;">${esc(it.title)}</h3><button class="btn btn-sm" onclick="copyText(document.getElementById('snip-${idx}').textContent)">复制</button></div><pre id="snip-${idx}" class="code">${esc(it.code)}</pre></div>`
+      ).join('');
+    }
+
+    async function loadEvents() {
+      try {
+        const cat = document.getElementById('eventCategory').value;
+        const d = await api('/panel/api/events?limit=150' + (cat ? '&category=' + encodeURIComponent(cat) : ''));
+        const tb = document.getElementById('eventsBody');
+        tb.innerHTML = (d.events || []).length ? d.events.map(ev => {
+          const cls = ev.level === 'error' ? 'b-err' : (ev.level === 'warning' ? 'b-warn' : 'b-info');
+          const ts = (ev.timestamp || '').replace('T', ' ').slice(0, 19);
+          return `<tr><td class="mono muted">${esc(ts)}</td><td><span class="badge ${cls}">${esc(ev.level)}</span></td><td class="mono">${esc(ev.category)}</td><td>${esc(ev.message)}</td></tr>`;
+        }).join('') : '<tr><td colspan="4" class="muted">暂无事件</td></tr>';
+      } catch (ex) { console.error(ex); }
+    }
+
+    for (const provider of ['codex', 'agy']) {
+      const label = provider === 'codex' ? 'Codex' : 'AGY';
+      const form = document.createElement('form');
+      form.id = provider + 'ConcurrencyForm';
+      form.className = 'mt';
+      form.innerHTML = `<div class="row between" style="margin-bottom:8px"><strong>${label}</strong>
+        <button class="btn btn-primary btn-sm" type="submit">保存 ${label} 并发</button></div>
+        <div class="grid" style="grid-template-columns:1fr 1fr">
+          <label class="field"><span>文本并发（1–32）</span><input id="${provider}TextConc" class="input" type="number" min="1" max="32" required></label>
+          <label class="field"><span>生图并发（1–16）</span><input id="${provider}ImgConc" class="input" type="number" min="1" max="16" required></label>
+        </div>`;
+      document.getElementById('channelLimits').appendChild(form);
+      form.oninput = () => state.concTouched.add(provider);
+      form.onsubmit = async e => {
+        e.preventDefault();
+        try {
+          await api('/panel/api/settings/concurrency', { method: 'POST', body: {
+            provider, text_concurrency: Number(document.getElementById(provider + 'TextConc').value),
+            image_concurrency: Number(document.getElementById(provider + 'ImgConc').value)
+          }});
+          state.concTouched.delete(provider);
+          toast(label + ' 并发上限已生效'); loadOverview();
+        } catch (ex) { toast(ex.message); }
+      };
+    }
+    function renderAcpLimit() {
+      const auto = document.getElementById('acpAuto').checked;
+      const max = document.getElementById('acpMax');
+      max.disabled = auto;
+      document.getElementById('acpManual').classList.toggle('hidden', auto);
+      const r = state.overview?.readiness?.rotation?.agy;
+      const count = r?.enabled ? r.profiles.length : 0;
+      const limit = auto ? Math.max(3, count) : Number(max.value);
+      const hint = document.getElementById('acpHint');
+      hint.textContent = `已选 ${count} 个轮询账号，常驻上限 ${limit}。` +
+        (limit < count ? '上限小于轮询账号数，连续轮询可能每次都要冷启动。' : '');
+      hint.className = limit < count ? 'badge b-warn' : 'muted';
+    }
+    document.getElementById('acpForm').oninput = () => { state.concTouched.add('acp'); renderAcpLimit(); };
+    document.getElementById('acpForm').onsubmit = async e => {
+      e.preventDefault();
+      const limit = document.getElementById('acpAuto').checked ? 0 : Number(document.getElementById('acpMax').value);
+      try {
+        await api('/panel/api/settings/acp', {method: 'POST', body: {limit}});
+        state.concTouched.delete('acp');
+        toast('常驻设置已保存');
+        loadOverview();
+      } catch (ex) { toast(ex.message); }
+    };
+    document.getElementById('passwordForm').onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        await api('/panel/api/auth/password', {
+          method: 'POST',
+          body: { current_password: document.getElementById('curPwd').value, new_password: document.getElementById('newPwd').value },
+        });
+        document.getElementById('curPwd').value = '';
+        document.getElementById('newPwd').value = '';
+        toast('密码已更新，初始密码文件已删除'); loadOverview();
+      } catch (ex) { toast(ex.message); }
+    };
+    async function checkUpdate() {
+      const btn = document.getElementById('checkUpdateBtn');
+      btn.disabled = true;
+      try { const u = await api('/panel/api/update/check', { method: 'POST' }); renderUpdate(u); toast('检查完成'); }
+      catch (ex) { toast(ex.message); }
+      finally { btn.disabled = false; }
+    }
+    async function applyUpdate() {
+      if (!confirm('确定执行 git pull --ff-only 并在排空在途请求后重启服务吗？')) return;
+      try { const u = await api('/panel/api/update/apply', { method: 'POST' }); renderUpdate(u); toast('更新已启动，重启期间连接会短暂中断'); }
+      catch (ex) { toast(ex.message); }
+    }
+
+    (async function boot() {
+      try {
+        const st = await api('/panel/api/auth/status');
+        if (st.authenticated) showApp();
+        else showLogin(st);
+      } catch {
+        showLogin({});
+      }
+    })();
+  </script>
+</body>
+</html>

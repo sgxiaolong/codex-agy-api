@@ -25,6 +25,8 @@ AUTH_MARKERS: tuple[str, ...] = (
     "authentication required",
     "authentication failed",
     "unauthorized",
+    "unauthenticated",
+    "invalid_grant",
     "invalid_api_key",
     "codex login",
     "you are not logged into antigravity",
@@ -113,6 +115,20 @@ class ProviderAuthenticationError(ProviderError):
     error_code = "provider_not_authenticated"
 
 
+class ProviderVerificationRequiredError(ProviderAuthenticationError):
+    """Account must complete upstream verification (e.g. Google verify-account prompt)."""
+
+    error_code = "account_verification_required"
+
+
+class ProviderContentBlockedError(ProviderError):
+    """Prompt or reply was rejected by the upstream safety/prompt filter."""
+
+    http_status = 400
+    error_type = "invalid_request_error"
+    error_code = "content_policy_violation"
+
+
 class ProviderConfigurationError(ProviderError):
     """Invalid model, unsupported option, or missing CLI executable."""
 
@@ -153,6 +169,32 @@ class BadRequestError(ProviderError):
     error_code = "invalid_request"
 
     def __init__(self, message: str, *, param: str | None = None, code: str = "invalid_request"):
+        super().__init__(message)
+        self.param = param
+        self.error_code = code
+
+
+class NotFoundError(ProviderError):
+    """Requested resource (such as a named Codex profile) does not exist."""
+
+    http_status = 404
+    error_type = "invalid_request_error"
+    error_code = "not_found"
+
+    def __init__(self, message: str, *, param: str | None = None, code: str = "not_found"):
+        super().__init__(message)
+        self.param = param
+        self.error_code = code
+
+
+class ConflictError(ProviderError):
+    """Requested state transition conflicts with existing resource state."""
+
+    http_status = 409
+    error_type = "invalid_request_error"
+    error_code = "conflict"
+
+    def __init__(self, message: str, *, param: str | None = None, code: str = "conflict"):
         super().__init__(message)
         self.param = param
         self.error_code = code
@@ -223,6 +265,7 @@ def parse_reset_cooldown_seconds(text: str) -> float | None:
         total = 0.0
         matched = False
         for pattern, factor in (
+            (r"(\d+(?:\.\d+)?)\s*(?:days?|d)(?=[0-9\s.,;:]|$)", 86400.0),
             (r"(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)(?=[0-9\s.,;:]|$)", 3600.0),
             (r"(\d+(?:\.\d+)?)\s*(?:minutes?|mins?|m)(?=[0-9\s.,;:]|$)", 60.0),
             (r"(\d+(?:\.\d+)?)\s*(?:seconds?|secs?|s)(?=[0-9\s.,;:]|$)", 1.0),
@@ -280,3 +323,118 @@ def is_transient_message(text: str) -> bool:
     return any(marker in lowered for marker in TRANSIENT_MARKERS) or bool(
         TRANSIENT_HTTP_STATUS_PATTERN.search(raw)
     )
+
+
+# Antigravity 在 ACP / headless 模式下常把审核拦截、账号验证或上游报错当成普通正文返回。
+# 仅匹配正文开头或完整警告前缀，避免误伤正常回答中恰好讨论 429 或 `⚠` 的内容。
+_AGY_SOFT_ERROR_HEAD_CHARS = 600
+_AGY_SOFT_ERROR_PREFIXES: tuple[str, ...] = (
+    "⚠",
+    "the prompt could not be submitted",
+    "your prompt contains sensitive words",
+    "prompt contains sensitive words",
+    "verification required",
+    "verify your account",
+)
+_AGY_VERIFY_PATTERN = re.compile(
+    r"^\s*⚠?\s*verification required\s*$|verify your account to continue|not eligible for antigravity",
+    re.IGNORECASE | re.MULTILINE,
+)
+_AGY_BLOCK_PATTERN = re.compile(
+    r"^\s*the prompt could not be submitted|generative ai prohibited use policy|prompt contains sensitive words",
+    re.IGNORECASE,
+)
+_AGY_SAFETY_PATTERN = re.compile(r"\b(?:safety|blocked|prohibited|recitation)\b", re.IGNORECASE)
+_AGY_API_ERROR_PATTERN = re.compile(
+    r"^\s*⚠\s*(?:api error \(attempt \d+\):\s*([^\n]+)\n|agent execution terminated due to error)",
+    re.IGNORECASE,
+)
+_AGY_LICENSE_PATTERN = re.compile(r"do not have a valid license|\(#3501\)", re.IGNORECASE)
+_AGY_DISABLED_PATTERN = re.compile(
+    r"service has been disabled in this account|violation of terms of service|account has been (?:disabled|suspended)",
+    re.IGNORECASE,
+)
+_AGY_INDIVIDUAL_QUOTA_PATTERN = re.compile(
+    r"individual quota reached|upgrade your subscription to increase your limits",
+    re.IGNORECASE,
+)
+_AGY_CAPACITY_PATTERN = re.compile(
+    r"model[_ -]?capacity[_ -]?exhausted|selected model is at capacity|no available (?:model )?instances|overloaded",
+    re.IGNORECASE,
+)
+
+
+def could_be_agy_soft_error(text: str) -> bool:
+    """判断流式开头是否仍可能是 AGY 固定软错误前缀；不匹配时可立即零延迟放行首块。"""
+    stripped = text.lstrip().lower()
+    if not stripped:
+        return True
+    return any(stripped.startswith(prefix) or prefix.startswith(stripped) for prefix in _AGY_SOFT_ERROR_PREFIXES)
+
+
+def _classify_agy_status_detail(detail: str, *, prefix: str, provider: str) -> ProviderError:
+    excerpt = detail.strip()[:300]
+    if _AGY_LICENSE_PATTERN.search(detail):
+        err = ProviderAuthenticationError(f"{prefix}: {excerpt}", provider=provider)
+        err.error_code = "license_required"
+        return err
+    if _AGY_DISABLED_PATTERN.search(detail):
+        err = ProviderAuthenticationError(f"{prefix}: {excerpt}", provider=provider)
+        err.error_code = "account_disabled"
+        return err
+    if _AGY_VERIFY_PATTERN.search(detail):
+        return ProviderVerificationRequiredError(f"{prefix}: {excerpt}", provider=provider)
+    if _AGY_INDIVIDUAL_QUOTA_PATTERN.search(detail) or is_quota_message(detail) or _AGY_CAPACITY_PATTERN.search(detail):
+        return ProviderQuotaExceededError(
+            f"{prefix}: {excerpt}",
+            provider=provider,
+            retry_after_seconds=parse_reset_cooldown_seconds(detail),
+        )
+    if is_auth_message(detail) or "invalid_grant" in detail.lower() or "unauthenticated" in detail.lower():
+        return ProviderAuthenticationError(f"{prefix}: {excerpt}", provider=provider)
+    if _AGY_SAFETY_PATTERN.search(detail):
+        return ProviderContentBlockedError(f"{prefix}: {excerpt}", provider=provider)
+    if is_config_message(detail) or "unknown model" in detail.lower():
+        return ProviderConfigurationError(f"{prefix}: {excerpt}", provider=provider)
+    if is_transient_message(detail):
+        return ProviderTransientError(f"{prefix}: {excerpt}", provider=provider)
+    return ProviderError(f"{prefix}: {excerpt}", provider=provider)
+
+
+def detect_agy_soft_error(text: str, *, provider: str = "agy", final: bool = True) -> ProviderError | None:
+    """识别 AGY 当作正常文本返回的软错误（审核拦截、验证要求、配额/上游 API 错误、⚠ 状态行）。
+
+    流式接收中传入 `final=False`：若仅收到以 `⚠` 开头的半行且尚未换行，返回 `None` 继续等待整行，
+    避免把单个 `⚠` 或尚未传完的 `retry after ...` 提前误判为未知通用错误。
+    """
+    if not text:
+        return None
+    head = text[:_AGY_SOFT_ERROR_HEAD_CHARS]
+    if _AGY_BLOCK_PATTERN.search(head):
+        return ProviderContentBlockedError(
+            f"AGY blocked the prompt: {head.strip()[:250]}",
+            provider=provider,
+        )
+    if _AGY_VERIFY_PATTERN.search(head):
+        return ProviderVerificationRequiredError(
+            f"AGY account verification required: {head.strip()[:200]}",
+            provider=provider,
+        )
+    if _AGY_INDIVIDUAL_QUOTA_PATTERN.search(head):
+        if not final and "\n" not in head and len(head) < 200:
+            return None
+        return ProviderQuotaExceededError(
+            f"AGY quota reached: {head.strip()[:250]}",
+            provider=provider,
+            retry_after_seconds=parse_reset_cooldown_seconds(head),
+        )
+    api_error = _AGY_API_ERROR_PATTERN.search(head)
+    if api_error:
+        detail = (api_error.group(1) or "agent execution terminated due to error").strip()
+        return _classify_agy_status_detail(detail, prefix="AGY upstream error", provider=provider)
+    stripped = head.lstrip()
+    if stripped.startswith("⚠"):
+        if not final and "\n" not in stripped and len(stripped) < _AGY_SOFT_ERROR_HEAD_CHARS:
+            return None
+        return _classify_agy_status_detail(stripped.strip(), prefix="AGY status message", provider=provider)
+    return None

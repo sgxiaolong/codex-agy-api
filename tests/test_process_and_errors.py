@@ -9,6 +9,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from codex_agy_api.errors import (
+    ProviderAuthenticationError,
+    ProviderContentBlockedError,
+    ProviderQuotaExceededError,
+    ProviderVerificationRequiredError,
+    could_be_agy_soft_error,
+    detect_agy_soft_error,
     is_auth_message,
     is_quota_message,
     is_transient_message,
@@ -52,8 +58,39 @@ class ProcessAndErrorsTests(unittest.TestCase):
     def test_parse_reset_cooldown_seconds(self) -> None:
         self.assertEqual(parse_reset_cooldown_seconds("retry after 120s"), 120.0)
         self.assertEqual(parse_reset_cooldown_seconds("quota will reset in 2h15m"), 8100.0)
+        self.assertEqual(parse_reset_cooldown_seconds("resets in 1d 2h"), 93600.0)
         self.assertEqual(parse_reset_cooldown_seconds('AGY_ERROR: {"retry_after": 45}'), 45.0)
         self.assertIsNone(parse_reset_cooldown_seconds("plain failure without duration"))
+
+    def test_agy_soft_error_detection_and_streaming_prefix_gate(self) -> None:
+        # 正常文本开头可立即零延迟放行
+        self.assertFalse(could_be_agy_soft_error("Hello, here is your answer"))
+        self.assertTrue(could_be_agy_soft_error("The prompt could"))
+        self.assertTrue(could_be_agy_soft_error("⚠"))
+
+        # 流式半行 `⚠` 不提前误判；换行或 final=True 时正确分类
+        self.assertIsNone(detect_agy_soft_error("⚠ API error (attempt 1): RESOURCE_EXHAUSTED", final=False))
+        quota = detect_agy_soft_error(
+            "⚠ API error (attempt 1): RESOURCE_EXHAUSTED (code 429): retry after 75s\n",
+            final=False,
+        )
+        self.assertIsInstance(quota, ProviderQuotaExceededError)
+        assert isinstance(quota, ProviderQuotaExceededError)
+        self.assertEqual(quota.retry_after_seconds, 75.0)
+
+        blocked = detect_agy_soft_error("The prompt could not be submitted due to Generative AI Prohibited Use policy.")
+        self.assertIsInstance(blocked, ProviderContentBlockedError)
+
+        verify = detect_agy_soft_error("⚠ Verification Required\nVerify your account to continue.")
+        self.assertIsInstance(verify, ProviderVerificationRequiredError)
+
+        licensed = detect_agy_soft_error("⚠ You do not have a valid license of this product (#3501)")
+        self.assertIsInstance(licensed, ProviderAuthenticationError)
+        assert licensed is not None
+        self.assertEqual(licensed.error_code, "license_required")
+
+        # 正常回答中段出现 ⚠ / 429 不会被误伤
+        self.assertIsNone(detect_agy_soft_error("Here is how HTTP 429 works:\n⚠ Keep backoff enabled."))
 
 
 if __name__ == "__main__":
