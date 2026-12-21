@@ -437,10 +437,14 @@ def create_app(
         )
         if login_mgr is None:
             login_mgr = AgyLoginManager(executable_resolver=svc.resolve_agy_executable)
+        login_mgr.on_authorized = svc.agy_authorized
+        svc.agy_login = login_mgr
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         bg_stop = threading.Event()
+        if cfg.panel_enabled:
+            threading.Thread(target=svc.resources.run, args=(bg_stop,), daemon=True, name="panel-resources").start()
         if cfg.agy_acp_prewarm:
             # 后台预热不阻塞服务监听，也不消耗任何模型额度。
             threading.Thread(target=svc.prewarm, daemon=True, name="agy-acp-prewarm").start()
@@ -1247,8 +1251,11 @@ def create_app(
             raise BadRequestError("prompt must not be empty", param="prompt")
         if n != 1:
             raise BadRequestError("only n=1 is currently supported", param="n")
+        response_format = response_format.strip() or "b64_json"
         if response_format != "b64_json":
             raise BadRequestError("only response_format='b64_json' is supported", param="response_format")
+        background = background.strip() or "auto"
+        resize_mode = resize_mode.strip() or "none"
         if background not in {"auto", "opaque", "transparent"}:
             raise BadRequestError("background must be 'auto', 'opaque', or 'transparent'", param="background")
         if resize_mode not in {"none", "fit", "contain"}:
@@ -1320,6 +1327,8 @@ def create_app(
         instructions = prompt.strip()
         if not instructions:
             raise BadRequestError("prompt must not be empty", param="prompt")
+        background = background.strip() or "auto"
+        resize_mode = resize_mode.strip() or "none"
         if background not in {"auto", "opaque", "transparent"}:
             raise BadRequestError("background must be 'auto', 'opaque', or 'transparent'", param="background")
         if resize_mode not in {"none", "fit", "contain"}:

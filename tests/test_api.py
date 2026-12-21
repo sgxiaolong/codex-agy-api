@@ -79,8 +79,23 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(exposed.get("/codex/v1/models").status_code, 503)
         self.assertEqual(exposed.get("/readiness").status_code, 503)
 
+    def test_empty_multipart_fields_use_defaults(self):
+        provider = _StubProvider("codex")
+        client, _ = self._client(codex=provider)
+        for value, status in [("", 200), ("  ", 200), ("invalid", 400)]:
+            for field in ("background", "response_format", "resize_mode"):
+                result = client.post("/codex/v1/images/edits",
+                                     files={"image": ("test.png", _png_bytes(), "image/png")},
+                                     data={"prompt": "edit", field: value})
+                self.assertEqual(result.status_code, status)
+                if status == 200:
+                    self.assertEqual(provider.last_image_req.background, "auto")
+                    self.assertEqual(provider.last_image_req.resize_mode, "none")
+
     def test_readiness_and_openapi_docs(self) -> None:
-        client, _ = self._client(codex=_StubProvider("codex", ready=False), agy=_StubProvider("agy", ready=True))
+        client, router = self._client(codex=_StubProvider("codex", ready=False), agy=_StubProvider("agy", ready=True))
+        self.assertEqual(client.get("/readiness").status_code, 503)
+        router.health.observe_usage("agy", {"ok": True, "authenticated": True})
         self.assertEqual(client.get("/readiness").status_code, 200)
         openapi_resp = client.get("/openapi.json")
         self.assertEqual(openapi_resp.status_code, 200)

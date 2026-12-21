@@ -69,6 +69,7 @@ class RouterFailoverTests(unittest.TestCase):
             with self.assertRaises(ProviderQuotaExceededError):
                 router.chat(provider="codex", messages=(ChatMessage("user", "hi"),))
         self.assertEqual(len(codex.calls), 1)
+        self.assertEqual(router.resources.snapshot()["rate_limits"], {"codex": 1})
         self.assertEqual(agy.calls, [])
         now["t"] += 61.0
         codex.chat_error = None
@@ -129,7 +130,13 @@ class RouterFailoverTests(unittest.TestCase):
             stream.chunks.close()
             self.assertEqual(router.inflight_count(), 0)
             unopened = router.stream_chat(provider=provider, messages=messages)
+            gate = router.gates[provider]["text"]
+            before = gate.performance()["samples"]
             unopened.chunks.close()
+            self.assertEqual(gate.performance()["samples"], before + 1)
+            self.assertEqual(gate.performance()["timeouts"], 1)
+            self.assertEqual(gate.performance()["peak_waiting"], 1)
+            self.assertEqual(gate.performance()["peak_active"], 1)
             self.assertEqual(router.inflight_count(), 0)
 
 

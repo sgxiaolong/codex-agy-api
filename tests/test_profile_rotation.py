@@ -13,6 +13,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from codex_agy_api.app import create_app
+from codex_agy_api.patrol import AccountPatrolManager
 from codex_agy_api.config import Settings
 from codex_agy_api.errors import (
     BadRequestError,
@@ -49,7 +50,7 @@ class FakeAccount:
         return CatalogResult(models=[], source="live")
 
     def get_usage(self, **kwargs):
-        return {"ok": True, "groups": []}
+        return {"ok": True, "authenticated": True, "groups": []}
 
     def _call(self, request):
         self.calls.append(request.model)
@@ -102,6 +103,169 @@ class ProfileRotationTests(unittest.TestCase):
     def chat(self, model=MODEL, **kwargs):
         provider = "agy" if model.startswith("agy/") else "codex"
         return self.router.chat(provider=provider, messages=MESSAGES, model=model, **kwargs)
+
+    def test_only_confirmed_accounts_appear_in_pool_and_group_counts(self):
+        r = self.router
+        for provider in ("codex", "agy"):
+            pool = r.set_rotation(provider, enabled=True, profiles=["a", "b"])
+            self.assertEqual(pool["states"]["a"], "login")
+            self.assertEqual((pool["available"], pool["next_profile"]), (0, None))
+        self.accounts["codex:a"].is_available = lambda: False
+        self.accounts["codex:b"].is_available = lambda: False
+        client = TestClient(create_app(self.cfg, router=r))
+        self.assertEqual(client.get("/readiness").status_code, 503)
+        self.assertNotIn("rotation", client.get("/readiness").json())
+
+        def check(state, count=0):
+            summary = r.readiness(include_rotation=True)
+            self.assertEqual(summary["checks"]["agy"], count > 0)
+            pool = summary["rotation"]["agy"]
+            self.assertEqual(pool["states"]["b"], state)
+            for item in [pool, *pool["groups"].values()]:
+                self.assertEqual((item["available"], item["next_profile"]), (count, "b" if count else None))
+
+        account = self.accounts["agy:b"]
+        good = {"ok": True, "authenticated": True}
+        for usage, expected in [
+            ({**good, "cached": True}, "login"),
+            ({"ok": True}, "error"),
+            (good, "verified"),
+            ({"ok": False, "authenticated": True, "error": "timeout"}, "timeout"),
+            ({**good, "cached": True}, "timeout"),
+            ({"ok": False, "authenticated": False}, "expired"),
+            (good, "verified"),
+        ]:
+            account.get_usage = lambda **kw: usage
+            r.get_agy_usage(agy_profile="b", force_refresh=True)
+            check(expected, int(expected == "verified"))
+        r.cooldowns.mark_exhausted("agy:b", 15)
+        check("cooling")
+        self.now += 16
+        check("verified", 1)
+        r.health.pause("agy:b", "verification")
+        r.get_agy_usage(agy_profile="b", force_refresh=True)
+        check("verification")
+        r.resume_verified_agy("b")
+        check("pending")
+        self.assertFalse(self.build_router().readiness()["checks"]["agy"])
+
+    def test_first_visit_and_patrol_skip_unauthorized_agy(self):
+        r = self.router
+        r.set_rotation("agy", enabled=True, profiles=["a"])
+        client = TestClient(create_app(self.cfg, router=r))
+        client.post("/panel/api/auth/login", headers=CSRF, json={"password": self.cfg.panel_password}).raise_for_status()
+        url = "/panel/api/agy/usage"
+        with patch.object(self.accounts["agy:a"], "get_usage", side_effect=TimeoutError) as usage, patch(
+            "codex_agy_api.patrol.find_codex_executable", return_value="codex"
+        ), patch("codex_agy_api.router.check_codex_login_status", return_value=None):
+            d = client.get(url).json()
+            self.assertTrue(d["skipped"])
+            self.assertEqual(d["state"], "login")
+            patrol = AccountPatrolManager(router=r, interval_hours=6)
+            result = patrol.run_now(trigger="scheduled")
+            self.assertEqual(result["summary"], {"total": 6, "ok": 0, "issues": 0, "waiting": 6})
+            self.assertFalse(r._check_login("agy", r.agy_profile_store.get_profile("a")))
+            usage.assert_not_called()
+            self.assertEqual(client.get(url + "?force_refresh=true").json()["state"], "login")
+            usage.assert_called_once()
+            self.assertFalse(r.health.has_history("agy:a"))
+            self.assertTrue(client.get(url).json()["skipped"])
+            usage.side_effect = None
+            usage.return_value = {"ok": True, "authenticated": True}
+            self.assertEqual(client.get(url + "?force_refresh=true").json()["state"], "verified")
+            usage.side_effect = TimeoutError
+            self.assertEqual(client.get(url).json()["state"], "timeout")
+            by_key = {row["key"]: row for row in patrol.run_now(trigger="scheduled")["results"]}
+            self.assertEqual(by_key["agy:a"]["status"], "timeout")
+
+    def test_history_survives_restart_without_restoring_readiness(self):
+        r = self.router
+        for provider in ("codex", "agy"):
+            key = provider + ":a"
+            r.set_rotation(provider, enabled=True, profiles=["a"])
+            r.health.observe_login(key, True)
+            with patch.object(r, "active_logins", return_value={"a"}):
+                pool = r.rotation_status(provider, (r.profile_store if provider == "codex" else
+                                                    r.agy_profile_store).list_profiles())
+                self.assertEqual(pool["states"]["a"], "logging_in")
+                self.assertEqual(pool["available"], 0)
+        restarted = self.build_router()
+        for provider in ("codex", "agy"):
+            key = provider + ":a"
+            self.assertEqual(restarted.health.state(key), "pending")
+            restarted.health.observe_login(key, None, timed_out=True)
+            self.assertEqual(restarted.health.state(key), "timeout")
+            restarted.health.observe_login(key, False)
+            self.assertEqual(restarted.health.state(key), "expired")
+            restarted.health.observe_login(key, True)
+            self.assertEqual(restarted.health.state(key), "verified")
+            restarted.health.bind(key, "different-creation-time")
+            self.assertEqual(restarted.health.state(key), "login")
+            self.assertFalse(restarted.health.has_history(key))
+        self.assertFalse(self.build_router().health.has_history("agy:a"))
+
+    def test_manual_and_host_accounts_need_login_evidence(self):
+        r = self.router
+        r.activate_agy_profile("a")
+        self.assertFalse(r.readiness()["checks"]["agy"])
+        r.get_agy_usage(force_refresh=True)
+        self.assertTrue(r.readiness()["checks"]["agy"])
+        self.accounts["agy:a"].error = ProviderAuthenticationError("expired")
+        with self.assertRaises(ProviderAuthenticationError):
+            self.chat("agy/gemini-test")
+        self.assertFalse(r.readiness()["checks"]["agy"])
+        host = ProviderRouter(self.cfg, agy=FakeAccount("agy", "host"), agy_profiles_supported=False)
+        self.assertFalse(host.readiness()["checks"]["agy"])
+        host.get_agy_usage(force_refresh=True)
+        self.assertTrue(host.readiness()["checks"]["agy"])
+        host.health.observe_usage("agy", {"ok": False, "authenticated": None})
+        self.assertFalse(host.readiness()["checks"]["agy"])
+
+    def test_probe_errors_and_superseded_results_do_not_turn_green(self):
+        r = self.router
+        r.set_rotation("codex", enabled=True, profiles=["a"])
+        self.assertTrue(r.readiness()["checks"]["codex"])
+        self.now += 31
+        with patch.object(self.accounts["codex:a"], "is_available", side_effect=TimeoutError):
+            self.assertFalse(r.readiness()["checks"]["codex"])
+        self.assertEqual(r.health.state("codex:a"), "timeout")
+        def slow_usage(**kwargs):
+            r.health.pause("agy:a", "login")
+            return {"ok": True, "authenticated": True}
+        self.accounts["agy:a"].get_usage = slow_usage
+        r.get_agy_usage(agy_profile="a", force_refresh=True)
+        self.assertEqual(r.health.state("agy:a"), "login")
+
+    def test_cached_profile_refresh_and_bounded_explicit_checks(self):
+        r = self.router
+        with patch.object(self.accounts["codex:a"], "is_available", return_value=True) as probe:
+            for _ in range(2):
+                r.list_codex_profiles(refresh_stale=True)
+            probe.assert_called_once()
+        barrier = Barrier(3, timeout=4)
+        def login_status(**kwargs):
+            barrier.wait()
+            return "Logged in"
+        with patch("codex_agy_api.router.check_codex_login_status", side_effect=login_status):
+            _, statuses = r.list_codex_profiles(check_login=True)
+            self.assertEqual([s.profile.name for s in statuses], ["a", "b", "c"])
+            self.assertTrue(all(s.logged_in for s in statuses))
+
+    def test_cooling_failure_excluded_from_success_timings(self):
+        r = self.router
+        r.set_rotation("codex", enabled=True, profiles=["a", "b"])
+        self.accounts["codex:a"].error = ProviderQuotaExceededError("quota", retry_after_seconds=60)
+        self.assertEqual(self.chat().profile, "b")
+        gate = r.gates["codex"]["text"]
+        prior = gate.performance()
+        self.assertEqual((prior["upstream_calls"], prior["quota_errors"]), (2, 1))
+        r.cooldowns.mark_exhausted("codex:b", 60)
+        with self.assertRaises(ProviderQuotaExceededError):
+            self.chat()
+        now = gate.performance()
+        self.assertEqual((now["success_samples"], now["failed_samples"]), (1, 1))
+        self.assertEqual(now["success_p95_ms"], prior["success_p95_ms"])
+        self.assertEqual((now["upstream_calls"], now["cooldown_skips"]), (2, 2))
 
     def test_manual_default_pinning_and_non_consuming_probes(self):
         with self.assertRaises(ProviderConfigurationError):
@@ -247,6 +411,7 @@ class ProfileRotationTests(unittest.TestCase):
         self.assertEqual(self.chat("agy/gemini-test").profile, "a")
         self.assertEqual(account.calls, ["writer", "gemini-test"])
         self.assertEqual(r.cooldowns.snapshot(), {"agy:a:claude_gpt": 120})
+        r.get_agy_usage(agy_profile="a", force_refresh=True)
         status = r.readiness(include_rotation=True)["rotation"]["agy"]
         self.assertEqual(status["groups"]["gemini"]["available"], 1)
         self.assertEqual(status["groups"]["claude_gpt"]["available"], 0)
@@ -327,6 +492,8 @@ class ProfileRotationTests(unittest.TestCase):
         a = self.accounts["agy:a"]
         b = self.accounts["agy:b"]
         a.error = ProviderAuthenticationError("expired")
+        r.health.observe_login("agy:a", True)
+        r.health.observe_login("agy:b", True)
         probe_started = Event()
         release_probe = Event()
 
@@ -499,8 +666,10 @@ class ProfileRotationTests(unittest.TestCase):
         for provider, path in [("codex", "/panel/api/profiles"), ("agy", "/panel/api/agy/profiles")]:
             resp = client.post(ROTATION, headers=CSRF, json={**body, "provider": provider})
             self.assertEqual(resp.status_code, 200)
-            self.assertEqual(resp.json()["next_profile"], "a")
+            self.assertIsNone(resp.json()["next_profile"])
+            self.assertEqual(resp.json()["available"], 0)
             self.assertEqual(client.get(path).json()["rotation"], resp.json())
+        client.get("/panel/api/agy/usage?profile=a&force_refresh=true").raise_for_status()
         self.chat()
         overview = client.get("/panel/api/overview").json()["readiness"]["rotation"]
         self.assertEqual(overview["codex"]["next_profile"], "b")

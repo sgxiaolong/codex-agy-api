@@ -261,6 +261,26 @@
           </div>
         </div>
 
+        <div class="card mt">
+          <div class="row between">
+            <h3 style="margin:0;">性能监控</h3>
+            <span id="perfStamp" class="muted">等待首次采样</span>
+          </div>
+          <div class="grid g4 mt" id="perfHost"></div>
+          <div style="overflow-x:auto" class="mt">
+            <table style="min-width:660px">
+              <thead><tr><th>通道</th><th>成功 / 失败</th><th>成功平均</th><th>成功 P95</th><th>失败平均</th><th>平均排队</th><th>并发峰值</th><th>排队峰值</th><th>队列超时</th></tr></thead>
+              <tbody id="perfRows"></tbody>
+            </table>
+          </div>
+          <div class="muted mt">最近 512 次已释放请求，含排队与流式传输。失败和中断不计入成功耗时。排队超时单独计数。</div>
+          <h3 class="mt">上游调用与异常</h3>
+          <div style="overflow-x:auto"><table>
+            <thead><tr><th>通道</th><th>调用</th><th>冷却跳过</th><th>限额</th><th>认证</th><th>上游超时</th><th>其他异常</th></tr></thead>
+            <tbody id="perfAttempts"></tbody>
+          </table></div>
+          <div class="muted mt">自本次启动累计，重试按每次上游调用计数。冷却跳过不会发起调用。内存每 5 秒采样，进程 RSS 求和可能重复统计共享内存。</div>
+        </div>
         <div class="grid g2 mt">
           <div class="card">
             <div class="row between" style="margin-bottom:8px;">
@@ -268,9 +288,10 @@
               <span id="ovTodayDate" class="muted"></span>
             </div>
             <table>
-              <thead><tr><th>提供方</th><th>今日成功/失败</th><th>今日 Token</th><th>7 天请求</th><th>7 天 Token</th></tr></thead>
+              <thead><tr><th>提供方</th><th>今日成功/失败</th><th>成功率 / 限流次数¹</th><th>今日 Token</th><th>7 天请求</th><th>7 天 Token</th></tr></thead>
               <tbody id="statsBody"></tbody>
             </table>
+            <div class="muted mt">¹ 成功率按今日账号调用次数计算，限流次数从服务启动开始统计。</div>
           </div>
           <div class="card">
             <div class="row between" style="margin-bottom:8px;">
@@ -326,8 +347,29 @@
             </label>
             <button class="btn btn-primary btn-sm" type="submit">创建 Profile</button>
           </form>
+          <div id="codexLoginWizard" class="wizard-box hidden" aria-labelledby="codexWizTitle">
+            <div class="row between">
+              <strong id="codexWizTitle">Codex 登录向导 · <span id="codexWizProfile" class="mono"></span></strong>
+              <button id="codexWizCancel" class="btn btn-sm" type="button">取消</button>
+            </div>
+            <div id="codexWizStatus" role="status" class="mt"></div>
+            <div id="codexWizSteps" class="hidden">
+              <div class="row mt">
+                <span class="muted">1. 复制一次性设备码</span>
+                <code id="codexWizCode" class="mono" style="font-size:19px;letter-spacing:1.5px;user-select:all;"></code>
+                <button id="codexWizCopy" class="btn btn-sm" type="button">复制设备码</button>
+                <span class="muted" id="codexWizTime"></span>
+              </div>
+              <div class="row mt">
+                <span class="muted">2. 在 OpenAI 官网登录并输入设备码</span>
+                <a href="https://auth.openai.com/codex/device" id="codexWizLink" class="btn btn-primary btn-sm" style="text-decoration:none;" target="_blank" rel="noopener noreferrer">打开授权页面 ↗</a>
+              </div>
+              <div class="muted mt">仅在 auth.openai.com 输入本次由你发起的设备码，请勿转发。授权后此处会自动更新，无需粘贴回调或令牌。</div>
+            </div>
+            <button class="btn btn-primary btn-sm mt hidden" type="button" id="codexWizRetry">重新登录</button>
+          </div>
           <table>
-            <thead><tr><th>名称</th><th>状态</th><th>登录命令</th><th>操作</th></tr></thead>
+            <thead><tr><th>名称</th><th>状态</th><th>账号登录</th><th>操作</th></tr></thead>
             <tbody id="profilesBody"></tbody>
           </table>
         </div>
@@ -719,6 +761,7 @@
 
     function showLogin(info = {}) {
       stopPolling();
+      closeCodexWizard();
       clearClientKey();
       document.getElementById('appView').classList.add('hidden');
       document.getElementById('loginView').classList.remove('hidden');
@@ -762,7 +805,7 @@
       state.tab = name;
       document.querySelectorAll('#tabBar button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
       document.querySelectorAll('main section[id^="tab-"]').forEach(s => s.classList.toggle('hidden', s.id !== 'tab-' + name));
-      if (name === 'profiles') loadProfiles(false);
+      if (name === 'profiles') loadProfiles(false, true);
       if (name === 'agy-profiles') loadAgyProfiles(false, false);
       if (name === 'events') loadEvents();
       if (name === 'snippets') {
@@ -799,6 +842,42 @@
       if (state.tab === 'events') loadEvents();
     }
 
+    function renderPerformance(d) {
+      const r = d.resources || {};
+      const mib = v => v == null ? '—' : (v / 1048576).toFixed(1);
+      const ms = v => v == null ? '—' : v >= 1000 ? (v / 1000).toFixed(2) + ' s' : v + ' ms';
+      if (r.sampled_at) {
+        document.getElementById('perfStamp').textContent = '运行 ' + Math.floor(r.uptime_s / 60) +
+          ' 分钟 · 采样于 ' + new Date(r.sampled_at * 1000).toLocaleTimeString();
+        const peak = key => mib(r[key]) + ' / ' + mib(r.peaks[key]) + ' MiB';
+        const items = [
+          ['主机 CPU', r.cpu == null ? '采样中' : r.cpu + '%'],
+          ['可用 / 总内存', mib(r.available) + ' / ' + mib(r.total) + ' MiB'],
+          ['主机 Swap 已用', mib(r.swap_used) + ' MiB'],
+          ['子进程 / ACP 常驻', r.children + ' / ' + (d.readiness.agy?.acp_running_count ?? 0)],
+          ['服务进程树 RSS / 峰值', peak('rss')],
+          ['Codex RSS / 峰值', peak('codex')],
+          ['AGY RSS / 峰值', peak('agy')],
+          ['子进程峰值', r.peaks.children]
+        ];
+        document.getElementById('perfHost').innerHTML = items.map(([label,value]) =>
+          '<div><div class="muted">' + esc(label) + '</div><strong class="mono">' + esc(String(value)) + '</strong></div>').join('');
+      }
+      const queueRows = (row) => ['codex','agy'].flatMap(p =>
+        ['text','image'].map(k => {
+          const t = d.performance?.[p]?.[k] || {};
+          const cells = [(p === 'agy' ? 'AGY' : 'Codex') + (k === 'text' ? ' · 文本' : ' · 生图'), ...row(t)];
+          return '<tr>' + cells.map(c => '<td class="mono">' + esc(String(c ?? '—')) + '</td>').join('') + '</tr>';
+        })).join('');
+      document.getElementById('perfAttempts').innerHTML = queueRows(t => [
+        t.upstream_calls, t.cooldown_skips, t.quota_errors, t.auth_errors, t.upstream_timeouts, t.other_errors
+      ]);
+      document.getElementById('perfRows').innerHTML = queueRows(t => [
+        [t.success_samples ?? '—', t.failed_samples ?? '—'].join(' / '), ms(t.success_mean_ms),
+        ms(t.success_p95_ms), ms(t.failed_mean_ms), ms(t.wait_ms), t.peak_active, t.peak_waiting, t.timeouts
+      ]);
+    }
+
     async function loadOverview() {
       try {
         const d = await api('/panel/api/overview');
@@ -814,7 +893,7 @@
         const activeProf = d.readiness.codex ? d.readiness.codex.active_profile : null;
         const activeAgyProf = d.readiness.agy ? d.readiness.agy.active_profile : null;
         const rotation = d.readiness.rotation || {};
-        const mode = (r, name) => r?.enabled ? ' · ' + rotationLabel(r) : (name ? ' (' + name + ')' : '');
+        const mode = (r, name) => r?.enabled ? ' · ' + rotationLabel(r) : (name ? ' (' + name + ') · ' + (healthLabels[r?.states?.[name]] || '待复检') : '');
         for (const [provider, r] of Object.entries(rotation)) updateRotationStatus(provider, r);
         document.getElementById('ovProviders').innerHTML =
           `<span class="badge ${chk.codex ? 'b-ok' : 'b-muted'}">Codex: ${chk.codex ? '就绪' : '未就绪'}${esc(mode(rotation.codex, activeProf))}</span>` +
@@ -826,7 +905,7 @@
         const agyInfo = d.readiness.agy || {};
         document.getElementById('ovAgy').innerHTML =
           `${esc(agyInfo.transport || d.config.agy_transport).toUpperCase()} ` +
-          `<span class="badge ${agyInfo.acp_running ? 'b-ok' : 'b-muted'}">${agyInfo.acp_running ? 'ACP 运行中' : 'ACP 待机'} ${agyInfo.acp_running_count} / ${agyInfo.profiles_enabled ? agyInfo.acp_limit : 1}</span>`;
+          `<span class="badge ${agyInfo.acp_running ? 'b-info' : 'b-muted'}">${agyInfo.acp_running ? 'ACP 运行中' : 'ACP 待机'} ${agyInfo.acp_running_count} / ${agyInfo.profiles_enabled ? agyInfo.acp_limit : 1}</span>`;
         document.getElementById('acpForm').classList.toggle('hidden', !(agyInfo.profiles_enabled && agyInfo.transport === 'acp'));
         if (!state.concTouched.has('acp')) {
           document.getElementById('acpAuto').checked = !agyInfo.acp_configured_limit;
@@ -847,18 +926,21 @@
           }).join('')
         ).join('');
 
+        renderPerformance(d);
         const tot = d.stats.totals_7_days || {};
         document.getElementById('ovTokens7d').textContent = (tot.total_tokens || 0).toLocaleString();
         document.getElementById('ovReq7d').textContent = `${tot.requests || 0} 次请求（成功 ${tot.success || 0} / 失败 ${tot.failure || 0}）`;
         document.getElementById('ovTodayDate').textContent = 'UTC ' + (d.stats.today_utc || '');
 
-        const keys = Array.from(new Set([...Object.keys(d.stats.today || {}), ...Object.keys(d.stats.last_7_days || {})])).sort();
+        const keys = Array.from(new Set([...Object.keys(d.resources?.rate_limits || {}), ...Object.keys(d.stats.today || {}), ...Object.keys(d.stats.last_7_days || {})])).sort();
         const sb = document.getElementById('statsBody');
         sb.innerHTML = keys.length ? keys.map(k => {
           const t = d.stats.today[k] || {};
           const w = d.stats.last_7_days[k] || {};
-          return `<tr><td class="mono">${esc(k)}</td><td>${t.success || 0} / ${t.failure || 0}</td><td class="mono">${(t.total_tokens || 0).toLocaleString()}</td><td>${w.requests || 0}</td><td class="mono">${(w.total_tokens || 0).toLocaleString()}</td></tr>`;
-        }).join('') : '<tr><td colspan="5" class="muted">暂无调用记录</td></tr>';
+          const ratio = t.requests ? (100 * t.success / t.requests).toFixed(1) + '%' : '—';
+          const limits = Number(d.resources?.rate_limits?.[k] || 0);
+          return `<tr><td class="mono">${esc(k)}</td><td>${t.success || 0} / ${t.failure || 0}</td><td>${ratio} / ${limits}</td><td class="mono">${(t.total_tokens || 0).toLocaleString()}</td><td>${w.requests || 0}</td><td class="mono">${(w.total_tokens || 0).toLocaleString()}</td></tr>`;
+        }).join('') : '<tr><td colspan="6" class="muted">暂无调用记录</td></tr>';
 
         const cds = Object.entries(d.readiness.cooldowns_seconds || {});
         document.getElementById('cooldownBody').innerHTML = cds.length ? cds.map(([k, s]) =>
@@ -914,8 +996,8 @@
       const dur = typeof p.last_duration_ms === 'number' ? ` · 耗时 ${p.last_duration_ms} ms` : '';
       const sum = p.summary || { total: 0, ok: 0, issues: 0 };
       document.getElementById('patrolSummary').innerHTML =
-        `上次巡检：${esc(finished)}（${esc(trig)}${dur}）· 共 ${sum.total} 个，正常 ${sum.ok} 个，异常 ${sum.issues} 个。` +
-        `<br/><span>巡检仅调用官方 <code>agy -p /usage</code> 与 <code>codex login status</code>（零额度消耗，可在 <code>.env</code> 通过 <code>PATROL_INTERVAL_HOURS</code> 调整或设为 <code>0</code> 关闭）。</span>`;
+        `上次巡检：${esc(finished)}（${esc(trig)}${dur}）· 共 ${sum.total} 个，正常 ${sum.ok} 个，待登录 ${sum.waiting || 0} 个，异常 ${sum.issues} 个。` +
+        `<br/><span>AGY 未确认过登录时跳过额度查询。巡检仅调用官方 <code>agy -p /usage</code> 与 <code>codex login status</code>（零额度消耗，可在 <code>.env</code> 通过 <code>PATROL_INTERVAL_HOURS</code> 调整或设为 <code>0</code> 关闭）。</span>`;
       const tb = document.getElementById('patrolBody');
       const rows = p.results || [];
       if (!rows.length) {
@@ -925,7 +1007,9 @@
       const labelMap = {
         ok: ['b-ok', '正常'],
         exhausted: ['b-warn', '额度耗尽'],
-        unauthenticated: ['b-err', '未登录'],
+        unauthenticated: ['b-muted', '未登录'],
+        logging_in: ['b-warn', '登录中'], expired: ['b-err', '登录失效'],
+        timeout: ['b-warn', '检测超时'], verification: ['b-warn', '需验证'],
         missing: ['b-err', '目录缺失'],
         error: ['b-err', '异常'],
       };
@@ -997,11 +1081,28 @@
       catch (ex) { toast(ex.message); }
     }
 
+    const healthLabels = {verified:'已登录', pending:'待复检', login:'未登录', logging_in:'登录中',
+      expired:'登录失效', timeout:'检测超时', error:'检测失败', verification:'需要完成账号验证',
+      temporary:'临时异常', missing:'目录缺失', cooling:'冷却中'};
+    function healthColor(status) {
+      if (status === 'verified') return 'b-ok';
+      if (status === 'expired' || status === 'missing') return 'b-err';
+      return ['login', 'pending'].includes(status) ? 'b-muted' : 'b-warn';
+    }
     function rotationLabel(r) {
       if (!r.enabled) return '手动模式';
       if (!r.profiles.length) return '轮询中 · 请重新选择账号';
       const paused = Object.keys(r.paused).length;
-      const summary = `轮询中 · 可用 ${r.available}/${r.profiles.length} · 冷却 ${r.cooling} · 暂停 ${paused}`;
+      let summary = `轮询中 · 可用 ${r.available}/${r.profiles.length} · 冷却 ${r.cooling} · 暂停 ${paused}`;
+      const counts = {};
+      for (const name of r.profiles) {
+        const status = r.states?.[name];
+        if (status) counts[status] = (counts[status] || 0) + 1;
+      }
+      for (const [key, label] of Object.entries(healthLabels)) {
+        if (key === 'verified' || key === 'cooling') continue;
+        if (counts[key]) summary += ' · ' + label + ' ' + counts[key];
+      }
       if (!r.groups) return summary + (r.next_profile ? ' · 下一个 ' + r.next_profile : '');
       return summary + ['gemini','claude_gpt'].map(g => {
         const group = r.groups[g];
@@ -1029,13 +1130,12 @@
         el.classList.toggle('hidden', !parts.length);
       }
       for (const el of section.querySelectorAll('[data-health]')) {
-        const reason = r.enabled && r.paused[el.dataset.health];
-        const labels = {login:'登录失效，已暂停', verification:'需要完成账号验证', temporary:'临时异常，稍后自动恢复'};
-        el.textContent = labels[reason] || '';
-        el.classList.toggle('hidden', !reason);
+        const status = r.states?.[el.dataset.health] || 'pending';
+        el.textContent = healthLabels[status] || '待复检';
+        el.className = 'badge ' + healthColor(status);
       }
       for (const el of section.querySelectorAll('[data-verified]')) {
-        el.classList.toggle('hidden', !r.enabled || r.paused[el.dataset.verified] !== 'verification');
+        el.classList.toggle('hidden', r.states?.[el.dataset.verified] !== 'verification');
       }
     }
     async function resumeVerified(name) {
@@ -1086,23 +1186,143 @@
       };
     }
 
-    async function loadProfiles(checkLogin) {
+    let codexWizard = null;
+    const wizPart = id => document.getElementById('codexWiz' + id);
+
+    function clearCodexCode() {
+      wizPart('Code').textContent = '';
+      wizPart('Time').textContent = '';
+      wizPart('Steps').classList.add('hidden');
+    }
+    function closeCodexWizard() {
+      clearTimeout(codexWizard?.timer);
+      codexWizard = null;
+      clearCodexCode();
+      document.getElementById('codexLoginWizard').classList.add('hidden');
+    }
+    function showCodexState(job, snap) {
+      if (job !== codexWizard) return;
+      const phase = snap.state;
+      const active = ['starting','waiting','verifying'].includes(phase);
+      job.active = active;
+      const messages = {
+        starting:'正在向 OpenAI 申请设备码…',
+        waiting:'等待浏览器授权，请保持此面板打开。',
+        verifying:'授权已返回，正在核实账号登录状态…',
+        success:'登录成功，已更新此账号的登录状态。',
+        expired:'设备码已过期，请重新申请。',
+        failed:'登录未完成。请检查代理连接和 ChatGPT 安全设置中的设备码登录权限，再重试。',
+        idle:'登录会话已结束，请重新登录。',
+        cancelled:'已取消本次登录。'
+      };
+      wizPart('Status').textContent = messages[phase] || '登录会话不可用。';
+      wizPart('Retry').classList.toggle('hidden', active || phase === 'success');
+      wizPart('Cancel').textContent = active ? '取消' : '关闭';
+      if (phase === 'waiting' && snap.device_code) {
+        wizPart('Code').textContent = snap.device_code;
+        const s = snap.expires_in;
+        wizPart('Time').textContent = '约 ' + Math.floor(s / 60) + ':' + String(s % 60).padStart(2,'0') + ' 后失效';
+        wizPart('Steps').classList.remove('hidden');
+      } else clearCodexCode();
+      if (active) {
+        job.timer = setTimeout(() => requestCodexLogin(job, 'status'), 2000);
+      } else if (phase === 'success') {
+        toast(job.name + ' 已登录');
+        loadProfiles(false);
+        loadOverview();
+      }
+    }
+    async function requestCodexLogin(job, action) {
+      if (job !== codexWizard) return;
+      const version = ++job.version;
+      clearTimeout(job.timer);
+      if (action === 'cancel') clearCodexCode();
+      try {
+        const snap = await api('/panel/api/profiles/' + encodeURIComponent(job.name) + '/login/' + action,
+          {method:action === 'status' ? 'GET' : 'POST', cache:'no-store'});
+        if (job !== codexWizard || version !== job.version) return;
+        if (action === 'cancel' && snap.state !== 'success') {
+          closeCodexWizard();
+          loadOverview();
+          loadProfiles(false);
+          return;
+        }
+        showCodexState(job, snap);
+        if (snap.state !== 'success' && (action === 'start' || !job.active)) loadOverview();
+      } catch (ex) {
+        if (job !== codexWizard || version !== job.version) return;
+        clearCodexCode();
+        wizPart('Status').textContent = ex.message || '无法读取登录状态。';
+        if (action === 'start') {
+          loadProfiles(false);
+          job.active = false;
+          wizPart('Retry').classList.remove('hidden');
+          wizPart('Cancel').textContent = '关闭';
+        } else {
+          job.timer = setTimeout(() => requestCodexLogin(job, 'status'), 4000);
+        }
+      } finally {
+        if (job === codexWizard && version === job.version) wizPart('Cancel').disabled = false;
+      }
+    }
+    function startCodexLogin(name) {
+      const box = document.getElementById('codexLoginWizard');
+      if (codexWizard?.active) {
+        if (name !== codexWizard.name) toast('请先完成或取消当前账号的登录');
+      } else {
+        closeCodexWizard();
+        const job = codexWizard = {name, active:true, version:0};
+        wizPart('Profile').textContent = name;
+        wizPart('Retry').classList.add('hidden');
+        wizPart('Cancel').textContent = '取消';
+        wizPart('Cancel').disabled = true;
+        wizPart('Status').textContent = '正在启动官方登录…';
+        box.classList.remove('hidden');
+        requestCodexLogin(job, 'start');
+      }
+      box.scrollIntoView({block:'nearest'});
+    }
+    wizPart('Copy').onclick = () => copyText(wizPart('Code').textContent);
+    wizPart('Retry').onclick = () => startCodexLogin(codexWizard.name);
+    wizPart('Cancel').onclick = () => {
+      if (!codexWizard?.active) return closeCodexWizard();
+      wizPart('Cancel').disabled = true;
+      requestCodexLogin(codexWizard, 'cancel');
+    };
+
+    async function forceCancelCodex(name) {
+      if (!confirm('确认停止账号 ' + name + ' 的登录向导？其他窗口正在进行的授权也会中断。')) return;
+      try {
+        const result = await api('/panel/api/profiles/' + encodeURIComponent(name) + '/login/force-cancel', {method:'POST'});
+        if (codexWizard?.name === name) closeCodexWizard();
+        toast(result.state === 'cancelled' ? '已停止登录向导' : '登录向导已结束');
+        loadProfiles(false);
+      } catch (ex) { toast(ex.message); }
+    }
+
+    let profileVersion = 0;
+    async function loadProfiles(checkLogin, refreshStale = false) {
+      const version = ++profileVersion;
       try {
         const d = await api('/panel/api/profiles' + (checkLogin ? '?check_login=true' : ''));
+        if (version !== profileVersion) return;
         renderRotation('codex', d);
         document.getElementById('profilesDir').textContent = d.profiles_dir || '未启用';
         const tb = document.getElementById('profilesBody');
         document.getElementById('codexNextBtn').classList.toggle('hidden', !d.enabled);
         if (!d.enabled) { tb.innerHTML = '<tr><td colspan="4" class="muted">Codex Profile 存储已禁用（STATE_DIR 与 CODEX_PROFILES_DIR 均为空）</td></tr>'; return; }
         tb.innerHTML = d.profiles.length ? d.profiles.map(p => {
-          const authBadge = p.logged_in === null ? '<span class="badge b-muted">未探测</span>'
-            : (p.logged_in ? `<span class="badge b-ok">${esc(p.login_status || '已登录')}</span>` : '<span class="badge b-warn">未登录</span>');
           const actBadge = p.active ? '<span class="badge b-info">手动默认</span> ' : '';
           const cdBadge = cooldownBadge(p);
           return `<tr>
             <td class="mono">${actBadge}${esc(p.name)}</td>
-            <td>${authBadge}${cdBadge}</td>
-            <td><code class="mono">${esc(p.login_command)}</code> <button class="btn btn-sm" onclick="copyText('${esc(p.login_command)}')">复制</button></td>
+            <td>${cdBadge}
+              ${d.login_in_progress?.includes(p.name) ? `<button class="btn btn-sm btn-danger" type="button" onclick="forceCancelCodex('${esc(p.name)}')">停止登录向导</button>` : ''}
+            </td>
+            <td><div class="row">
+              <button class="btn btn-primary btn-sm" type="button" onclick="startCodexLogin('${esc(p.name)}')">登录向导</button>
+              <button class="btn btn-sm" type="button" onclick="copyText('${esc(p.login_command)}')" title="${esc(p.login_command)}">复制命令</button>
+            </div></td>
             <td class="row">
               ${p.active ? '' : `<button class="btn btn-sm btn-primary manual-only" onclick="activateProfile('${esc(p.name)}')">切换</button>`}
               <button class="btn btn-sm btn-danger" onclick="deleteProfile('${esc(p.name)}', ${p.active})">删除</button>
@@ -1110,6 +1330,12 @@
           </tr>`;
         }).join('') : '<tr><td colspan="4" class="muted">暂无 Profile，请在上方创建一个。</td></tr>';
         updateRotationStatus('codex', d.rotation);
+        if (refreshStale) {
+          const fresh = await api('/panel/api/profiles?refresh_stale=true');
+          if (version !== profileVersion || state.tab !== 'profiles') return;
+          if (fresh.rotation) updateRotationStatus('codex', fresh.rotation);
+        }
+        if (checkLogin || refreshStale) loadOverview();
       } catch (ex) { toast(ex.message); }
     }
     document.getElementById('createProfileForm').onsubmit = async (e) => {
@@ -1180,6 +1406,10 @@
     function renderUsageBars(usage, compact) {
       if (!usage) return '<span class="muted">未查询</span>';
       if (!usage.ok) {
+        if (usage.state && healthLabels[usage.state] && usage.state !== 'verified') {
+          const hint = usage.skipped ? ' · 已跳过额度查询' : '';
+          return '<span class="badge ' + healthColor(usage.state) + '">' + healthLabels[usage.state] + '</span>' + hint;
+        }
         const label = usage.authenticated === false ? '未登录' : '查询失败';
         return `<span class="badge b-warn">${label}</span> <span class="muted">${esc(usage.error || '')}</span>`;
       }
@@ -1219,7 +1449,7 @@
         state.ovAgyUsageLoaded = true;
         const targetLabel = d.profile ? `Profile: ${d.profile}` : '宿主机单账号';
         const ts = d.updated_at ? d.updated_at.replace('T', ' ').slice(0, 19) + ' UTC' : '';
-        meta.textContent = `${targetLabel}${d.cached ? ' · 缓存命中' : ' · 实时拉取'}${ts ? ' · ' + ts : ''}`;
+        meta.textContent = `${targetLabel}${d.skipped ? '' : d.cached ? ' · 缓存命中' : ' · 实时拉取'}${ts ? ' · ' + ts : ''}`;
         body.innerHTML = renderUsageBars(d, false);
         const bestBtn = document.getElementById('ovAgyBestBtn');
         const exhausted = !!(d.ok && (d.groups || []).some(g => (g.buckets || []).some(b => !b.disabled && typeof b.remaining_fraction === 'number' && b.remaining_fraction <= 0.001)));
@@ -1229,7 +1459,8 @@
           const inCd = hasAgyCooldown(state.overview?.readiness?.cooldowns_seconds, activeAgy);
           bestBtn.classList.toggle('btn-primary', exhausted || inCd);
         }
-        if (force) toast(d.ok ? 'AGY 额度已刷新' : 'AGY 额度查询失败');
+        if (!d.cached && !d.skipped) loadOverview();
+        if (force) toast(d.ok ? 'AGY 额度已刷新' : (healthLabels[d.state] || 'AGY 额度查询失败'));
       } catch (ex) {
         state.ovAgyUsageLoaded = true;
         body.innerHTML = `<span class="muted">${esc(ex.message)}</span>`;
@@ -1267,7 +1498,7 @@
         form.classList.remove('hidden');
         tb.innerHTML = d.profiles.length ? d.profiles.map(p => {
           const actBadge = p.active ? '<span class="badge b-info">手动默认</span> ' : '';
-          const acpBadge = p.acp_running ? '<span class="badge b-ok">ACP 运行中</span> ' : '<span class="badge b-muted">ACP 待机</span> ';
+          const acpBadge = p.acp_running ? '<span class="badge b-info">ACP 运行中</span> ' : '<span class="badge b-muted">ACP 待机</span> ';
           const cdBadge = cooldownBadge(p);
           const proxyText = p.has_proxy ? `<span class="mono">${esc(p.proxy)}</span>` : '<span class="muted">直连</span>';
           const encName = esc(p.name);
@@ -1285,7 +1516,7 @@
               </div>
             </td>
             <td>
-              ${renderUsageBars(p.usage, true)}
+              ${renderUsageBars(p.usage && {...p.usage, state:d.rotation?.states?.[p.name]}, true)}
               <div style="margin-top:6px;"><button class="btn btn-sm" type="button" onclick="refreshOneAgyUsage('${encName}')">查额度</button></div>
             </td>
             <td>
@@ -1300,7 +1531,7 @@
           </tr>`;
         }).join('') : '<tr><td colspan="4" class="muted">暂无 AGY Profile，请在上方创建一个。</td></tr>';
         updateRotationStatus('agy', d.rotation);
-        if (includeUsage) toast('已刷新全部 AGY Profile 额度');
+        if (includeUsage) { loadOverview(); toast('已刷新全部 AGY Profile 额度'); }
       } catch (ex) {
         toast(ex.message);
       } finally {
@@ -1415,6 +1646,29 @@
       document.getElementById('agyWizCode').value = '';
     }
 
+    async function verifyAgyLogin(name) {
+      const status = document.getElementById('agyWizStatus');
+      if (state.agyVerifying === name) return;
+      state.agyVerifying = name;
+      status.textContent = '正在通过官方 /usage 验证登录状态…';
+      try {
+        const usage = await api('/panel/api/agy/usage?force_refresh=true&profile=' + encodeURIComponent(name));
+        if (state.agyLoginProfile !== name) return;
+        if (usage.ok === true && usage.authenticated === true && !usage.cached && !usage.error) {
+          status.textContent = '登录验证成功';
+        } else {
+          status.textContent = usage.authenticated === false ? '未登录，请重新授权' : '登录检测失败，可刷新额度重试';
+        }
+      } catch {
+        if (state.agyLoginProfile === name) status.textContent = '登录检测失败，可刷新额度重试';
+      } finally {
+        if (state.agyVerifying === name) state.agyVerifying = null;
+        loadAgyProfiles(false, false);
+        loadOverview();
+        loadOverviewAgyUsage(false);
+      }
+    }
+
     function renderAgyLoginState(snap) {
       document.getElementById('agyWizProfile').textContent = snap.profile || state.agyLoginProfile;
       const statusEl = document.getElementById('agyWizStatus');
@@ -1437,13 +1691,10 @@
       }
       if (snap.done) {
         stopAgyLoginPolling();
+        loadOverview();
         codeWrap.classList.add('hidden');
         if (snap.returncode === 0) {
-          statusEl.innerHTML = '<span class="badge b-ok">登录成功</span> 官方 CLI 已完成授权，正在刷新额度...';
-          toast(`${snap.profile} 登录成功`);
-          loadAgyProfiles(true, true);
-          loadOverview();
-          loadOverviewAgyUsage(true);
+          verifyAgyLogin(snap.profile || state.agyLoginProfile);
         } else {
           statusEl.innerHTML = `<span class="badge b-err">已退出 (rc=${esc(snap.returncode)})</span> 请检查下方输出或重新发起登录。`;
         }
@@ -1468,6 +1719,7 @@
       try {
         const snap = await api('/panel/api/agy/profiles/' + encodeURIComponent(name) + '/login/start', { method: 'POST' });
         renderAgyLoginState(snap);
+        loadOverview();
         if (!snap.done) {
           state.agyLoginTimer = setInterval(async () => {
             if (!state.agyLoginProfile) { stopAgyLoginPolling(); return; }
@@ -1513,6 +1765,7 @@
       if (!name) return;
       try {
         await api('/panel/api/agy/profiles/' + encodeURIComponent(name) + '/login/cancel', { method: 'POST' });
+        loadOverview();
         toast('已取消登录会话');
       } catch {}
     }

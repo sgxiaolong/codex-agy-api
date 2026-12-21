@@ -93,10 +93,13 @@ def check_codex_login_status(
     codex_home: Path,
     cli_path: str,
     timeout_seconds: float = 5.0,
+    raise_probe_errors: bool = False,
 ) -> str | None:
     """调用官方 `codex login status` 检测登录态，不读取 `auth.json` 文件内容。"""
     executable = find_codex_executable(cli_path)
     if not executable:
+        if raise_probe_errors:
+            raise FileNotFoundError("Codex CLI not found")
         return None
     env = cli_environment()
     env["CODEX_HOME"] = str(codex_home.expanduser())
@@ -117,16 +120,27 @@ def check_codex_login_status(
             except subprocess.TimeoutExpired:
                 kill_process_tree(process)
                 wait_safely(process, timeout=2.0)
+                if raise_probe_errors:
+                    raise TimeoutError("Codex login status timed out") from None
                 return None
             finally:
                 kill_process_tree(process)
-            if process.returncode != 0:
-                return None
             stdout_file.seek(0)
             stderr_file.seek(0)
             out = stdout_file.read(_LOGIN_STATUS_MAX_BYTES).decode("utf-8", errors="replace").strip()
             err = stderr_file.read(_LOGIN_STATUS_MAX_BYTES).decode("utf-8", errors="replace").strip()
+            if process.returncode != 0:
+                if raise_probe_errors and "not logged in" not in (out + err).lower():
+                    raise OSError("Codex login status failed")
+                return None
             # codex-cli 0.172+ 将登录状态打印到 stderr，双流兜底。
-            return out or err or "logged_in"
+            for line in (out + "\n" + err).splitlines():
+                if line.strip().lower().startswith(("logged in ", "logged in.")) or line.strip().lower() == "logged in":
+                    return line.strip()
+            if raise_probe_errors and "not logged in" not in (out + err).lower():
+                raise OSError("Unrecognized Codex login status")
+            return None
     except OSError:
+        if raise_probe_errors:
+            raise
         return None

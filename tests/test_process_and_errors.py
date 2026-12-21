@@ -24,6 +24,30 @@ from codex_agy_api.process import check_codex_login_status
 
 
 class ProcessAndErrorsTests(unittest.TestCase):
+    def test_probe_timeout_distinct_from_signed_out(self):
+        with patch("codex_agy_api.process.find_codex_executable", return_value="fake"), patch(
+            "codex_agy_api.process.subprocess.Popen"
+        ) as popen, patch("codex_agy_api.process.kill_process_tree"), patch("codex_agy_api.process.wait_safely"):
+            popen.return_value.wait.side_effect = subprocess.TimeoutExpired("codex", 5)
+            with self.assertRaises(TimeoutError):
+                check_codex_login_status(codex_home=Path("."), cli_path="codex", raise_probe_errors=True)
+            self.assertIsNone(check_codex_login_status(codex_home=Path("."), cli_path="codex"))
+
+    def test_status_probe_does_not_inherit_host_credentials(self):
+        import os
+        actual_popen = subprocess.Popen
+        def run_probe(cmd, **kwargs):
+            self.assertNotIn("OPENAI_API_KEY", kwargs["env"])
+            self.assertNotIn("IMAGE_URL_PROXY", kwargs["env"])
+            return actual_popen([sys.executable, "-c", "print('Logged in using ChatGPT')"], **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "OPENAI_API_KEY": "offline-test", "IMAGE_URL_PROXY": "test"
+        }), patch("codex_agy_api.process.find_codex_executable", return_value="fake"), patch(
+            "codex_agy_api.process.subprocess.Popen", side_effect=run_probe
+        ):
+            self.assertTrue(check_codex_login_status(codex_home=Path(tmp), cli_path="codex"))
+
     def test_check_codex_login_status_handles_stderr_stdout_and_logged_out(self) -> None:
         actual_popen = subprocess.Popen
         with tempfile.TemporaryDirectory() as tmp:
@@ -34,6 +58,9 @@ class ProcessAndErrorsTests(unittest.TestCase):
             for script, expected in (
                 ("import sys; sys.stderr.write('Logged in using ChatGPT\\n')", "Logged in using ChatGPT"),
                 ("import sys; sys.stdout.write('Logged in using API key\\n')", "Logged in using API key"),
+                ("pass", None),
+                ("print('Not logged in')", None),
+                ("print('Warning: config version changed')", None),
                 ("import sys; sys.stderr.write('Not logged in\\n'); sys.exit(1)", None),
             ):
                 with self.subTest(expected=expected), \

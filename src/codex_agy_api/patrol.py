@@ -80,14 +80,25 @@ class AccountPatrolManager:
         with self._lock:
             return self._status_locked()
 
-    @staticmethod
+    def _account_result(self, key: str, detail: str = "") -> dict[str, Any]:
+        provider, _, name = key.partition(":")
+        state = self._router.account_state(key)
+        messages = {
+            "login": "未登录", "logging_in": "正在登录", "expired": "登录失效，请重新授权",
+            "timeout": "登录检测超时，请稍后重试", "verification": "需要完成账号验证",
+        }
+        return {"key": key, "provider": provider, "profile": name or None, "ok": False,
+                "status": "unauthenticated" if state == "login" else (state if state in messages else "error"),
+                "detail": messages.get(state, detail or "登录检测失败")}
+
     def _classify_agy_usage(
+        self,
         *,
         key: str,
         profile_name: str | None,
         usage: dict[str, Any],
     ) -> dict[str, Any]:
-        if usage.get("ok"):
+        if usage.get("ok") is True and usage.get("authenticated") is True and not usage.get("error"):
             score = score_agy_usage(usage, group="all")
             if score is None:
                 return {
@@ -106,24 +117,7 @@ class AccountPatrolManager:
                 "status": "ok",
                 "detail": f"{score.group_name}: {score.remaining_percent}%（{score.summary}）",
             }
-        error_text = str(usage.get("error") or "Unknown /usage error").strip()[:220]
-        if usage.get("authenticated") is False:
-            return {
-                "key": key,
-                "provider": "agy",
-                "profile": profile_name,
-                "ok": False,
-                "status": "unauthenticated",
-                "detail": error_text,
-            }
-        return {
-            "key": key,
-            "provider": "agy",
-            "profile": profile_name,
-            "ok": False,
-            "status": "error",
-            "detail": error_text,
-        }
+        return self._account_result(key, str(usage.get("error") or "Unknown /usage error").strip()[:220])
 
     def _collect_tasks(self) -> list[tuple[str, Callable[[], dict[str, Any]]]]:
         tasks: list[tuple[str, Callable[[], dict[str, Any]]]] = []
@@ -135,6 +129,7 @@ class AccountPatrolManager:
 
                 def _check_agy_profile(prof=profile, k=key) -> dict[str, Any]:
                     if not prof.home_dir.is_dir():
+                        router.health.observe_login(k, None)
                         return {
                             "key": k,
                             "provider": "agy",
@@ -143,19 +138,11 @@ class AccountPatrolManager:
                             "status": "missing",
                             "detail": "Profile directory is missing on disk.",
                         }
+                    router.health.bind(k, prof.created_at)
+                    if router.skip_agy_usage(k):
+                        return self._account_result(k)
                     target = router._get_or_create_agy_provider(prof, evict_others=False)
-                    get_usage_fn = getattr(target, "get_usage", None)
-                    if not callable(get_usage_fn):
-                        return {
-                            "key": k,
-                            "provider": "agy",
-                            "profile": prof.name,
-                            "ok": False,
-                            "status": "error",
-                            "detail": "AGY usage probe is unavailable.",
-                        }
-                    usage = get_usage_fn(force_refresh=True)
-                    router.health.observe_usage(k, usage)
+                    usage = router._read_agy_usage(k, target, force_refresh=True)
                     return self._classify_agy_usage(key=k, profile_name=prof.name, usage=usage)
 
                 tasks.append((key, _check_agy_profile))
@@ -163,17 +150,9 @@ class AccountPatrolManager:
             static_agy = router._static_agy
             if bool(getattr(static_agy, "is_available", lambda: False)()):
                 def _check_static_agy(target=static_agy) -> dict[str, Any]:
-                    get_usage_fn = getattr(target, "get_usage", None)
-                    if not callable(get_usage_fn):
-                        return {
-                            "key": "agy",
-                            "provider": "agy",
-                            "profile": None,
-                            "ok": False,
-                            "status": "error",
-                            "detail": "AGY usage probe is unavailable.",
-                        }
-                    usage = get_usage_fn(force_refresh=True)
+                    if router.skip_agy_usage("agy"):
+                        return self._account_result("agy")
+                    usage = router._read_agy_usage("agy", target, force_refresh=True)
                     return self._classify_agy_usage(key="agy", profile_name=None, usage=usage)
 
                 tasks.append(("agy", _check_static_agy))
@@ -186,6 +165,7 @@ class AccountPatrolManager:
 
                 def _check_codex_profile(prof=profile, k=key, has_bin=codex_bin_found) -> dict[str, Any]:
                     if not prof.codex_home.is_dir():
+                        router.health.observe_login(k, None)
                         return {
                             "key": k,
                             "provider": "codex",
@@ -195,6 +175,7 @@ class AccountPatrolManager:
                             "detail": "Profile directory is missing on disk.",
                         }
                     if not has_bin:
+                        router.health.observe_login(k, None)
                         return {
                             "key": k,
                             "provider": "codex",
@@ -213,14 +194,7 @@ class AccountPatrolManager:
                             "status": "ok",
                             "detail": st.login_status or "Logged in",
                         }
-                    return {
-                        "key": k,
-                        "provider": "codex",
-                        "profile": prof.name,
-                        "ok": False,
-                        "status": "unauthenticated",
-                        "detail": st.login_status or "Not logged in",
-                    }
+                    return self._account_result(k)
 
                 tasks.append((key, _check_codex_profile))
         elif router._static_codex is not None:
@@ -283,8 +257,10 @@ class AccountPatrolManager:
             finished_at = self._now_iso()
             results.sort(key=lambda item: (item["provider"], item["key"]))
             total = len(results)
-            issues = sum(1 for item in results if not item["ok"])
-            ok_count = total - issues
+            neutral = {"unauthenticated", "logging_in"}
+            waiting = sum(item["status"] in neutral for item in results)
+            ok_count = sum(bool(item["ok"]) for item in results)
+            issues = total - ok_count - waiting
             events_to_emit: list[tuple[str, str]] = []
 
             with self._lock:
@@ -292,13 +268,16 @@ class AccountPatrolManager:
                 self._run_count += 1
                 self._last_finished_at = finished_at
                 self._last_duration_ms = duration_ms
-                self._last_summary = {"total": total, "ok": ok_count, "issues": issues}
+                self._last_summary = {"total": total, "ok": ok_count, "issues": issues, "waiting": waiting}
                 self._last_results = results
 
                 seen_keys: set[str] = set()
                 for item in results:
                     key = item["key"]
                     seen_keys.add(key)
+                    if item["status"] in neutral:
+                        self._reported_issues.pop(key, None)
+                        continue
                     if not item["ok"]:
                         sig = f"{item['status']}:{item['detail'][:120]}"
                         if trigger == "manual" or self._reported_issues.get(key) != sig:

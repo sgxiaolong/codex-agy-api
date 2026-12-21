@@ -563,8 +563,10 @@ class AgyLoginSession:
         profile: AgyProfile,
         popen_factory: Callable[..., subprocess.Popen[Any]] | None = None,
         use_pty: bool | None = None,
+        on_authorized: Callable[[str], None] | None = None,
     ) -> None:
         self.profile_name = profile.name
+        self._on_authorized = on_authorized
         self.started_at = time.time()
         self._lock = threading.Lock()
         self._buffer = ""
@@ -661,9 +663,16 @@ class AgyLoginSession:
         finally:
             wait_safely(self._process, timeout=1.0)
             unregister_process(self._process)
-            with self._lock:
-                self._returncode = self._process.poll()
-                self._done = True
+            result = self._process.poll()
+            try:
+                # Authorization may finish after the HTTP handler returns. Invalidate
+                # the previous evidence exactly once, before exposing completion.
+                if result == 0 and self._on_authorized:
+                    self._on_authorized(self.profile_name)
+            finally:
+                with self._lock:
+                    self._returncode = result
+                    self._done = True
 
     def send_code(self, code_or_url: str) -> None:
         payload = (code_or_url or "").strip()
@@ -727,6 +736,7 @@ class AgyLoginManager:
         self._resolve_executable = executable_resolver
         self._popen_factory = popen_factory
         self._use_pty = use_pty
+        self.on_authorized: Callable[[str], None] | None = None
         self._lock = threading.Lock()
         self._sessions: dict[str, AgyLoginSession] = {}
 
@@ -735,6 +745,12 @@ class AgyLoginManager:
         expired = [name for name, sess in self._sessions.items() if now - sess.started_at > _LOGIN_SESSION_TTL_SECONDS]
         for name in expired:
             self._sessions.pop(name).close()
+
+    def active_profiles(self) -> list[str]:
+        with self._lock:
+            now = time.time()
+            return [name for name, session in self._sessions.items()
+                    if now - session.started_at <= _LOGIN_SESSION_TTL_SECONDS and session.status()["active"]]
 
     def start(self, profile: AgyProfile, *, wait_url_seconds: float = 12.0) -> dict[str, Any]:
         executable = self._resolve_executable()
@@ -748,6 +764,7 @@ class AgyLoginManager:
                 profile=profile,
                 popen_factory=self._popen_factory,
                 use_pty=self._use_pty,
+                on_authorized=self.on_authorized,
             )
             self._sessions[profile.name] = session
         deadline = time.monotonic() + max(0.2, float(wait_url_seconds))

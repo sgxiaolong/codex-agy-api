@@ -205,7 +205,7 @@ curl -X POST http://127.0.0.1:8080/agy/v1/chat/completions \
 | --- | --- | --- |
 | `GET` | `/panel` | 内置离线 Web 管理面板（浏览器打开 `/` 时也会自动返回；独立密码登录，与渠道密钥分离）。 |
 | `GET` | `/health` | 存活检查（`{"status": "ok"}`）。 |
-| `GET` | `/readiness` | 检查当前活跃 Codex Profile（经 `codex login status`）、`agy` 可执行文件、鉴权配置、队列状态与冷却信息，不消耗额度。 |
+| `GET` | `/readiness` | 按登录验证、暂停和冷却判断就绪状态。Codex 使用 `codex login status`，AGY 使用最近一次实时 `/usage` 检测结果。未验证或检测失败均不计为可用。 |
 | `GET` | `/codex/v1/profiles` | 列出已创建的 Codex Profile（`?check_login=true` 时探测各目录的 `codex login status`）。 |
 | `POST` | `/codex/v1/profiles` | 创建新的命名 Profile 及其独立 `CODEX_HOME` 目录（支持 `{"name": "work", "activate": false}`）。 |
 | `POST` | `/codex/v1/profiles/{name}/activate` | 手动切换当前活跃的 Codex Profile（免重启生效）。 |
@@ -237,7 +237,7 @@ curl -X POST http://127.0.0.1:8080/agy/v1/chat/completions \
   1. 先创建账号并分别登录。在 `/panel` 中打开「Codex Profiles」或「AGY Profiles」。Windows 原生只支持 Codex 多账号，AGY 多账号需使用 Linux、WSL2 或 Docker。
   2. 勾选「启用自动轮询」和获准参与的账号，点击「保存轮询设置」即可生效。新建或删除后同名重建的账号需要单独勾选。关闭轮询后恢复手动默认账号。
   3. 同一提供方的聊天、流式聊天和生图共用按名称排序的轮询顺序。遇到限流或额度耗尽，同一请求会依次尝试剩余账号，每个账号最多一次。流式输出开始后只记录冷却并返回错误，避免重复输出。
-  4. 优先按上游给出的等待时间冷却，AGY 还会查询 `/usage` 的重置时间。无法确定时使用 `PROVIDER_COOLDOWN_SECONDS`（默认 3600 秒）。到期后随下一轮真实请求重试，若仍无额度就再次冷却。面板显示未冷却账号数和下一账号。全部候选都在冷却时返回 `429` 和最早可重试的 `Retry-After`。
+  4. 优先按上游给出的等待时间冷却，AGY 还会查询 `/usage` 的重置时间。无法确定时使用 `PROVIDER_COOLDOWN_SECONDS`（默认 3600 秒）。到期后随下一轮真实请求重试，若仍无额度就再次冷却。面板仅将已验证登录、未暂停且对应分组未冷却的账号计入可用数和下一账号预览。全部候选都在冷却时返回 `429` 和最早可重试的 `Retry-After`。
   5. 请求头 `X-Codex-Profile` 或 `X-Agy-Profile` 在对应提供方内固定账号，不推进轮询顺序。轮询配置和冷却时间保存在 `STATE_DIR`，服务重启后从首个未冷却账号重新开始。轮询顺序在单个服务进程内共享。
 - **Codex Profile 管理**
   - 每个命名 Profile 拥有独立的 `CODEX_HOME`（默认位于 `STATE_DIR/codex-profiles/<name>`，可用 `CODEX_PROFILES_DIR` 覆盖），模型目录缓存与冷却状态彼此隔离。**不设内置 `default`，也不会自动回退读取 `~/.codex`**。手动模式下需激活账号或显式指定 Profile。
@@ -248,7 +248,7 @@ curl -X POST http://127.0.0.1:8080/agy/v1/chat/completions \
   - 登录仅支持官方交互式 `agy acp --login`（终端运行 `codex-agy-api agy-profiles login <name>` 或在 Web 面板使用官方登录向导），绝不粘贴、读取或写入任何 OAuth token 文件，也不修改 `settings.json`。
   - 通过官方 `agy -p /usage --output-format json` 读取 5 小时/每周实时分组剩余额度（零额度消耗、缓存 10 分钟），Web 面板「总览」与「AGY Profiles」页均提供进度条展示；当 AGY 返回 `429` 且缺少 `retry_after` 时，自动依据 `/usage` 的 `reset_time` 写入精确冷却。
   - 手动模式提供一键切换快捷方式。AGY 支持在 Web 面板点「切至余量最高」或在终端执行 `codex-agy-api agy-profiles use-best [--group all|gemini|claude]`（先看缓存，无可用时再并行刷新 `/usage`）；Codex 因无 `/usage` 百分比，支持在 Web 面板点「切至未冷却账号」或执行 `codex-agy-api profiles use-next`。
-  - 提供**定时无额度巡检**（`PATROL_INTERVAL_HOURS`，默认每 `6` 小时自动运行，设 `0` 关闭）：启动 60 秒后首次执行，对全部 AGY Profile（Windows 下为宿主机单账号）跑官方 `agy -p /usage`、对 Codex Profile 跑官方 `codex login status`（零额度消耗、绝不发测试消息、绝不自动切号）；掉登录或代理异常会去重写入 `patrol` 事件日志并在 Web 面板顶部预警，支持在「系统与更新」页点「立即巡检」。
+  - 提供**定时无额度巡检**（`PATROL_INTERVAL_HOURS`，默认每 `6` 小时自动运行，设 `0` 关闭）：启动 60 秒后首次执行，仅对有过登录成功记录且未在授权或等待人工验证的 AGY Profile（Windows 下为宿主机单账号）跑官方 `agy -p /usage`、对 Codex Profile 跑官方 `codex login status`（零额度消耗、绝不发测试消息、绝不自动切号）；掉登录或代理异常会去重写入 `patrol` 事件日志并在 Web 面板顶部预警，支持在「系统与更新」页点「立即巡检」。
 - **图片 `resize_mode`**（当 `size` 为 `WxH` 时生效）：
   - `none` *（默认）*：保留上游原生尺寸（避免意外裁切主体）。
   - `fit`：等比缩放并居中裁剪到精确 `WxH`。
@@ -307,3 +307,17 @@ python -B -X utf8 -m unittest discover -s tests -v
 ## 许可证
 
 [MIT](LICENSE)
+
+## 性能监控与独立部署
+
+管理面板总览每 10 秒刷新一次。服务通过 psutil 每 5 秒采样主机和本服务进程树，按四条队列分别记录成功平均耗时与 P95、失败平均耗时、等待、峰值和超时次数。参见 [运行与管理说明](docs/README.md)。
+
+## 账号登录状态
+
+Codex 和 AGY 共用同一套状态。首次未登录为灰色，授权中显示「登录中」。只有官方 CLI 确认登录后才显示绿色「已登录」。曾登录过的账号明确掉线显示「登录失效」，检查超时显示「检测超时」。暂停、冷却和待复检账号不计入对应的可用数。
+
+网关在状态目录的 `login-history.json` 只记录已验证账号的标识和创建时间，不保存凭据。重启后重新核验，历史记录本身不会使账号就绪。面板总览和巡检跳过从未验证成功的 AGY 账号，不会自动查询其额度。AGY 网页授权结束后由面板立即核验。升级前已登录或通过终端登录的 AGY 账号，首次请在对应账号点击「查额度」，Windows 宿主账号可在总览点击「刷新额度」。
+
+## Codex 网页登录
+
+打开 /panel，选择 Codex Profiles，创建或选择账号后点击「登录向导」。复制设备码，打开 OpenAI 官方授权页面，在浏览器完成确认。返回面板等待「登录成功」。这里使用官方 CLI 设备授权，不用向网关提交回调地址、密码或令牌。账号页先显示已有结果，再并发刷新过期状态。改密会停止失效会话的登录向导。丢失原会话时，可在对应账号行点击「停止登录向导」。AGY 保持原有登录向导。详见 [运行与管理说明](docs/README.md)。

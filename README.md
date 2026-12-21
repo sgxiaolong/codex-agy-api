@@ -205,7 +205,7 @@ Replace `{channel}` with `codex` or `agy`. Send its key via `Authorization: Bear
 | --- | --- | --- |
 | `GET` | `/panel` | Built-in offline Web management panel (also served at `/` for `Accept: text/html` browsers; separate panel password). |
 | `GET` | `/health` | Liveness probe (`{"status": "ok"}`). |
-| `GET` | `/readiness` | Checks the next selected or manually active Codex profile (via `codex login status`), `agy` binary, auth config, queue stats, and active cooldowns. Consumes no quota. |
+| `GET` | `/readiness` | Checks verified account availability, auth config, queues and cooldowns. Codex uses `codex login status`. AGY requires a successful, authenticated `/usage` check since startup. Unverified, paused and cooling accounts are excluded. After upgrading or signing into AGY via the terminal, explicitly refresh quota once to enable automatic checks. |
 | `GET` | `/codex/v1/profiles` | Lists managed Codex profiles (pass `?check_login=true` to probe `codex login status`). |
 | `POST` | `/codex/v1/profiles` | Creates a named profile and its isolated `CODEX_HOME` directory (`{"name": "work", "activate": false}`). |
 | `POST` | `/codex/v1/profiles/{name}/activate` | Manually switches the active Codex profile (takes effect without restarting). |
@@ -276,7 +276,7 @@ Copy `.env.example` to `.env` to customize. Key variables:
 | `SSE_HEARTBEAT_SECONDS` / `ALLOW_PRIVATE_IMAGE_URLS` | `15` / `false` | SSE keep-alive interval (`0` disables); allow private/loopback image URLs (SSRF guard when `false`). |
 | `PANEL_ENABLED` / `PANEL_PASSWORD` | `true` / *(auto)* | Toggle Web panel at `/panel`; leave password empty to auto-generate `<STATE_DIR>/panel-initial-password.txt`. |
 | `PANEL_UPDATE_REPO` / `PANEL_UPDATE_CHECK_HOURS` / `PANEL_ENABLE_SELF_UPDATE` | `sgxiaolong/codex-agy-api` / `6` / `false` | Read-only `CHANGELOG.md` check interval (`0` disables) and gated systemd self-update toggle. |
-| `PATROL_INTERVAL_HOURS` | `6` | Periodic zero-quota health patrol interval (AGY `agy -p /usage` + Codex `codex login status`; set `0` to disable; never auto-switches). |
+| `PATROL_INTERVAL_HOURS` | `6` | Periodic zero-quota health patrol interval (previously verified AGY `agy -p /usage` + Codex `codex login status`; set `0` to disable; never auto-switches). |
 | `CODEX_TEXT_CONCURRENCY` / `CODEX_IMAGE_CONCURRENCY` | 2 / 2 | Independent Codex text and image limits. |
 | `AGY_TEXT_CONCURRENCY` / `AGY_IMAGE_CONCURRENCY` | 2 / 2 | Independent AGY text and image limits. Saved panel settings override these defaults. |
 | `QUEUE_TIMEOUT_SECONDS` | `30` | Max wait for a slot before returning HTTP `503`. |
@@ -326,3 +326,11 @@ For sponsorships, official API provider partnerships, or bug reports, please ope
 ## License
 
 [MIT](LICENSE)
+
+## Performance monitoring
+
+The authenticated panel samples host CPU, RAM, swap and service process RSS every five seconds. Each text or image queue retains up to 512 released requests, including queue time and full stream duration. Successful requests have their own mean and P95. Failed and interrupted requests have a separate mean. Queue timeouts, upstream attempts, quota events and peaks reset on restart. Daily and seven-day usage retain their existing persistence. See [operations](docs/README.md).
+
+## Codex device login in the panel
+
+Open Codex Profiles, choose a named profile and select the login wizard. Enter the one-time code only on the official OpenAI device page. The panel confirms completion via the CLI and keeps the existing rotation selection. If a session is lost, an authenticated administrator can stop its pending attempt from the profile row. See [operations](docs/README.md).

@@ -148,6 +148,11 @@ class PanelHttpApiTests(unittest.TestCase):
             self.assertIn("httponly", set_cookie)
             self.assertIn("samesite=strict", set_cookie)
 
+            overview = client.get("/panel/api/overview").json()
+            self.assertIn("uptime_s", overview["resources"])
+            self.assertEqual(set(overview["performance"]), {"codex", "agy"})
+            self.assertEqual(overview["performance"]["codex"]["image"]["samples"], 0)
+
             # 实时修改并发上限并验证持久化
             conc = client.post(
                 "/panel/api/settings/concurrency",

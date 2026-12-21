@@ -338,6 +338,10 @@ class AgyUsageParsingTests(unittest.TestCase):
             first = provider.get_usage()
             second = provider.get_usage()
             third = provider.get_usage(force_refresh=True)
+            mode["script"] = ok_script + "; sys.exit(1)"
+            invalid = provider.get_usage(force_refresh=True)
+            self.assertFalse(invalid["ok"])
+            self.assertIsNone(invalid["authenticated"])
             mode["script"] = err_script
             failed = provider.get_usage(force_refresh=True)
 
@@ -345,7 +349,7 @@ class AgyUsageParsingTests(unittest.TestCase):
         self.assertFalse(first["cached"])
         self.assertTrue(second["cached"])
         self.assertFalse(third["cached"])
-        self.assertEqual(call_counter["n"], 3)
+        self.assertEqual(call_counter["n"], 4)
         self.assertEqual(first["groups"][0]["buckets"][0]["remaining_percent"], 42.0)
         self.assertTrue(first["groups"][1]["buckets"][1]["disabled"])
         self.assertIsNone(first["groups"][1]["buckets"][1]["remaining_percent"])
@@ -409,6 +413,8 @@ class RouterAgyProfileTests(unittest.TestCase):
             for n in accounts:
                 router.create_agy_profile(n)
             router.set_rotation("agy", enabled=True, profiles=list(accounts))
+            for n in accounts:
+                router.get_agy_usage(agy_profile=n, force_refresh=True)
             for index, name in enumerate("abcd" * 5):
                 result = router.chat(provider="agy", messages=(ChatMessage("user", "hi"),), model="gemini-test")
                 self.assertEqual(result.profile, name)
@@ -725,6 +731,7 @@ class HttpPanelAndCliTests(unittest.TestCase):
                 p_stat = client.get("/panel/api/agy/profiles/alpha/login/status")
                 self.assertEqual(p_stat.status_code, 200)
                 self.assertTrue(p_stat.json()["active"])
+                self.assertEqual(router.account_state("agy:alpha"), "logging_in")
 
                 p_fin = client.post(
                     "/panel/api/agy/profiles/alpha/login/finish",
@@ -734,6 +741,12 @@ class HttpPanelAndCliTests(unittest.TestCase):
                 self.assertEqual(p_fin.status_code, 200)
                 self.assertTrue(p_fin.json()["done"])
                 self.assertEqual(p_fin.json()["returncode"], 0)
+                self.assertEqual(client.get("/panel/api/agy/profiles").json()["rotation"]["states"]["alpha"], "logging_in")
+
+                verified = client.get("/panel/api/agy/usage?profile=alpha&force_refresh=true").json()
+                self.assertEqual(verified["state"], "verified")
+                client.get("/panel/api/agy/profiles/alpha/login/status").raise_for_status()
+                self.assertEqual(router.account_state("agy:alpha"), "verified")
 
                 # 清空代理 & 停用 & 删除
                 self.assertEqual(

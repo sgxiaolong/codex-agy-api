@@ -36,7 +36,7 @@ def _parse_csv(value: str | None, default: tuple[str, ...]) -> tuple[str, ...]:
 def cli_environment() -> dict[str, str]:
     """Gateway credentials must not be used by the upstream CLI or inherited by its tools."""
     env = os.environ.copy()
-    for key in ("CODEX_API_KEY", "AGY_API_KEY", "API_KEY", "PANEL_PASSWORD"):
+    for key in ("CODEX_API_KEY", "AGY_API_KEY", "API_KEY", "PANEL_PASSWORD", "OPENAI_API_KEY", "IMAGE_URL_PROXY"):
         env.pop(key, None)
     return env
 

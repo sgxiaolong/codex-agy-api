@@ -8,7 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from threading import Condition, Lock, Thread
+from threading import BoundedSemaphore, Condition, Lock, Thread
 from typing import Any, Callable, Iterator, Literal, Sequence, TypeVar
 from uuid import uuid4
 
@@ -25,6 +25,7 @@ from codex_agy_api.agy_profiles import (
     test_proxy_connectivity,
     windows_isolation_unsupported_message,
 )
+from codex_agy_api.codex_login import CodexLoginManager
 from codex_agy_api.config import VALID_PROVIDERS, Settings
 from codex_agy_api.cooldown import CooldownStore
 from codex_agy_api.errors import (
@@ -40,6 +41,7 @@ from codex_agy_api.errors import (
     QueueTimeoutError,
 )
 from codex_agy_api.events import EventLog
+from codex_agy_api.metrics import Resources, Timings
 from codex_agy_api.process import check_codex_login_status, find_agy_executable
 from codex_agy_api.profiles import (
     CodexProfile,
@@ -82,39 +84,71 @@ class _ConcurrencyGate:
         self._cond = Condition()
         self._active = 0
         self._waiting = 0
+        self.timings = Timings()
 
-    def acquire(self) -> None:
+    def acquire(self) -> tuple[float, float]:
+        started = time.monotonic()
         with self._cond:
             if self._active >= self.limit:
                 self._waiting += 1
+                self.timings.peak_waiting = max(self.timings.peak_waiting, self._waiting)
                 try:
                     ok = self._cond.wait_for(lambda: self._active < self.limit, timeout=self.timeout_seconds)
                 finally:
                     self._waiting -= 1
                 if not ok:
+                    self.timings.timeouts += 1
                     raise QueueTimeoutError(
                         f"{self.label} queue is busy; no model was called. Please retry shortly."
                     )
             self._active += 1
+            self.timings.peak_active = max(self.timings.peak_active, self._active)
+            return started, time.monotonic()
 
-    def release(self) -> None:
+    def upstream_call(self) -> None:
         with self._cond:
+            self.timings.counts["upstream_calls"] += 1
+
+    def upstream_error(self, exc: Exception) -> None:
+        if isinstance(exc, ProviderQuotaExceededError):
+            kind = "quota_errors"
+        elif isinstance(exc, (ProviderAuthenticationError, ProviderVerificationRequiredError)):
+            kind = "auth_errors"
+        elif isinstance(exc, (ProviderTimeoutError, TimeoutError)):
+            kind = "upstream_timeouts"
+        else:
+            kind = "other_errors"
+        with self._cond:
+            self.timings.counts[kind] += 1
+
+    def release(self, ticket: tuple[float, float], *, success: bool, attempts: Sequence[dict]) -> None:
+        started, acquired = ticket
+        elapsed = time.monotonic() - started
+        with self._cond:
+            self.timings.record((acquired - started) * 1000, elapsed * 1000, success)
+            self.timings.counts["cooldown_skips"] += sum(a.get("status") == "cooldown_skipped" for a in attempts)
             self._active = max(0, self._active - 1)
             self._cond.notify()
 
     @contextmanager
-    def slot(self) -> Iterator[None]:
-        self.acquire()
+    def slot(self, attempts: Sequence[dict] = ()) -> Iterator[None]:
+        ticket = self.acquire()
+        success = False
         try:
             yield
+            success = True
         finally:
-            self.release()
+            self.release(ticket, success=success, attempts=attempts)
 
     def set_limit(self, new_limit: int) -> None:
         with self._cond:
             self.limit = max(1, int(new_limit))
             # 调高并发上限后立即唤醒正在排队的请求。
             self._cond.notify_all()
+
+    def performance(self) -> dict:
+        with self._cond:
+            return self.timings.snapshot()
 
     def stats(self) -> dict[str, int]:
         with self._cond:
@@ -214,15 +248,17 @@ class ProviderRouter:
         self.settings = settings
         self._state_dir = settings.resolved_state_dir
         self._clock = clock
-        self.health = AccountHealth(clock or time.time)
+        self.health = AccountHealth(clock or time.time, self._state_dir)
         self._overrides_file = (self._state_dir / "runtime-overrides.json") if self._state_dir else None
         self.events = events or EventLog(max_entries=200, clock=clock)
         self._static_codex = codex if profile_store is None else None
         self.profile_store: CodexProfileStore | None = (
             profile_store if profile_store is not None else (None if codex is not None else create_profile_store(settings))
         )
+        self.codex_login = CodexLoginManager(settings.codex_cli_path, self._login_completed)
         self._codex_factory = codex_factory
         self._codex_lock = Lock()
+        self._probe_slots = BoundedSemaphore(3)
         self._codex_providers: dict[str, tuple[tuple[str, str], Any]] = {}
 
         self.agy_profiles_supported = (
@@ -254,6 +290,11 @@ class ProviderRouter:
         else:
             self._static_agy = self._build_agy_provider(profile=None, tracker=self.session_tracker)
 
+        self.agy_login = None
+        for provider, profiles in (("codex", self.profile_store), ("agy", self.agy_profile_store)):
+            if profiles is not None:
+                for profile in profiles.list_profiles():
+                    self.health.bind(f"{provider}:{profile.name}", profile.created_at)
         self.providers: dict[str, Any] = {}
         if self._static_agy is not None:
             self.providers["agy"] = self._static_agy
@@ -264,6 +305,7 @@ class ProviderRouter:
             default_cooldown_seconds=settings.provider_cooldown_seconds,
             clock=clock,
         )
+        self.resources = Resources()
         self.stats = stats or UsageStatsStore(
             state_file=(self._state_dir / "usage-stats.json") if self._state_dir else None,
             clock=clock,
@@ -390,20 +432,37 @@ class ProviderRouter:
             return "gemini"
         return "default"
 
+    def active_logins(self, provider: str) -> set[str]:
+        manager = self.codex_login if provider == "codex" else self.agy_login
+        return set(manager.active_profiles()) if hasattr(manager, "active_profiles") else set()
+
+    def account_state(self, key: str) -> str:
+        provider, _, name = key.partition(":")
+        if name and name in self.active_logins(provider):
+            return "logging_in"
+        return self.health.state(key)
+
     def rotation_status(self, provider: str, profiles: Sequence[_ProfileT]) -> dict[str, Any]:
         """Preview each pool without consuming a turn or starting a CLI."""
+        active_logins = self.active_logins(provider)
         with self._settings_lock:
             rotation = self._rotations[provider]
             members = rotation.ordered(profiles)
-            paused = {}
-            eligible = []
-            for member in members:
-                key = f"{provider}:{member.name}"
-                reason = self.health.reason(key)
-                if reason:
-                    paused[member.name] = reason
-                else:
-                    eligible.append(member.name)
+            states = {}
+            agy_missing = provider == "agy" and self._agy_factory is None and not find_agy_executable(self.settings.agy_cli_path)
+            for profile in profiles:
+                key = f"{provider}:{profile.name}"
+                self.health.bind(key, profile.created_at)
+                state = "logging_in" if profile.name in active_logins else self.health.state(key)
+                home = profile.codex_home if isinstance(profile, CodexProfile) else profile.home_dir
+                if not home.is_dir():
+                    state = "missing"
+                elif agy_missing and state == "verified":
+                    state = "error"
+                states[profile.name] = state
+            paused = {p.name: reason for p in members
+                      if (reason := self.health.reason(f"{provider}:{p.name}"))}
+            eligible = [p.name for p in members if states[p.name] == "verified"]
 
             def preview(group: str) -> dict[str, Any]:
                 ready = [n for n in eligible if not self.cooldowns.remaining_for(f"{provider}:{n}", group)]
@@ -412,6 +471,8 @@ class ProviderRouter:
 
             result = {
                 "enabled": rotation.enabled, "profiles": sorted(p.name for p in members),
+                "states": {name: "cooling" if state == "verified" and self.cooldowns.remaining_for(
+                    f"{provider}:{name}") else state for name, state in states.items()},
                 "paused": paused, **preview(""),
             }
             if provider == "agy":
@@ -520,6 +581,7 @@ class ProviderRouter:
 
     def close(self) -> None:
         """关闭所有受管理提供方的长驻子进程与临时资源，并触发一次过期会话清理。"""
+        self.codex_login.close()
         targets: list[Any] = []
         if self._static_agy is not None:
             targets.append(self._static_agy)
@@ -536,6 +598,21 @@ class ProviderRouter:
             self.cleanup_agy_sessions()
         except Exception:
             pass
+
+    def agy_authorized(self, name: str) -> None:
+        self.health.invalidate(agy_cooldown_key(name), confirming=True)
+        self._close_agy_profile_process(name, force=False, evict=True)
+        self.events.record("profile", f"AGY authorization finished for '{name}', awaiting /usage")
+
+    def _login_completed(self, profile: CodexProfile) -> None:
+        self.health.observe_login(codex_cooldown_key(profile.name), True)
+        self.events.record("profile", f"Completed official Codex login for '{profile.name}'")
+
+    def start_codex_login(self, name: str, session: str) -> dict:
+        # Serialize with both panel and channel-API profile deletion.
+        with self._settings_lock:
+            profile = self._require_profile_store().get_profile(name)
+            return self.codex_login.start(profile, session)
 
     def _require_profile_store(self) -> CodexProfileStore:
         if self.profile_store is None:
@@ -559,7 +636,7 @@ class ProviderRouter:
             if cached is not None:
                 # Profile 被其他进程删除后同名重建时，清理旧实例残留的内存冷却状态。
                 self.cooldowns.clear(codex_cooldown_key(profile.name))
-                self.health.forget(codex_cooldown_key(profile.name))
+            self.health.bind(codex_cooldown_key(profile.name), profile.created_at)
             if self._codex_factory is not None:
                 instance = self._codex_factory(profile)
             else:
@@ -691,7 +768,7 @@ class ProviderRouter:
                 self._close_provider_if_idle(old_inst, force=True)
                 if old_key[:2] != cache_key[:2]:
                     self.cooldowns.clear_account(agy_cooldown_key(profile.name))
-                    self.health.forget(agy_cooldown_key(profile.name))
+            self.health.bind(agy_cooldown_key(profile.name), profile.created_at)
             if self._agy_factory is not None:
                 instance = self._agy_factory(profile)
             else:
@@ -756,21 +833,32 @@ class ProviderRouter:
     def _run_login_probe(self, provider: str, profile: CodexProfile | AgyProfile, revision: int) -> None:
         key = f"{provider}:{profile.name}"
         result: bool | None = None
+        timed_out = False
         try:
             if isinstance(profile, CodexProfile):
-                result = bool(self._get_or_create_codex_provider(profile).is_available())
+                with self._probe_slots:
+                    target = self._get_or_create_codex_provider(profile)
+                    if isinstance(target, CodexProvider):
+                        result = bool(self._codex_status(profile))
+                    else:
+                        result = bool(target.is_available())
             else:
                 target = self._get_or_create_agy_provider(profile, evict_others=False)
                 usage = target.get_usage(force_refresh=True)
-                self.health.observe_usage(key, usage)
+                self.health.observe_usage(key, usage, revision=revision)
+        except TimeoutError:
+            timed_out = True
         except Exception:
             # 探测失败（例如瞬时网络异常）不作为掉登录证据。
             pass
         finally:
-            self.health.end_login_check(key, revision, result)
+            self.health.end_login_check(key, revision, result, timed_out=timed_out)
 
     def _check_login(self, provider: str, profile: CodexProfile | AgyProfile, *, paused_only: bool = False) -> bool:
         key = f"{provider}:{profile.name}"
+        self.health.bind(key, profile.created_at)
+        if self.account_state(key) == "logging_in" or (provider == "agy" and not self.health.has_history(key)):
+            return False
         revision = self.health.begin_login_check(key, paused_only=paused_only)
         if revision is None:
             return False
@@ -780,6 +868,9 @@ class ProviderRouter:
     def _schedule_login_check(self, provider: str, profile: CodexProfile | AgyProfile) -> bool:
         """在后台异步复检掉登录账号，避免在并发槽位内阻塞健康请求。"""
         key = f"{provider}:{profile.name}"
+        self.health.bind(key, profile.created_at)
+        if self.account_state(key) == "logging_in" or (provider == "agy" and not self.health.has_history(key)):
+            return False
         revision = self.health.begin_login_check(key, paused_only=True)
         if revision is None:
             return False
@@ -899,17 +990,18 @@ class ProviderRouter:
         attempts: list[dict[str, Any]] | None = None, *, pinned: str | None = None,
     ) -> bool:
         """Record account-specific failures. Never replay a timeout or a partially delivered stream."""
-        if not profile or not self._rotations[provider].enabled:
-            return False
+        rotating = bool(profile and self._rotations[provider].enabled)
         if isinstance(exc, ProviderVerificationRequiredError):
             reason = "verification"
         elif isinstance(exc, ProviderAuthenticationError):
             reason = "login"
-        elif isinstance(exc, (ProviderTransientError, ProviderTimeoutError)):
+        elif rotating and isinstance(exc, (ProviderTransientError, ProviderTimeoutError)):
             reason = "temporary"
         else:
             return False
         self.health.pause(key, reason)
+        if not rotating:
+            return False
         self.events.record("profile", f"Paused '{key}' in rotation ({reason})", level="warning")
         if attempts is None or pinned or isinstance(exc, ProviderTimeoutError):
             return False
@@ -920,7 +1012,8 @@ class ProviderRouter:
         self, provider: str, model: str, profile: str | None, target: Any, key: str,
         exc: ProviderQuotaExceededError, attempts: list[dict[str, Any]] | None,
     ) -> None:
-        retry_after = self._resolve_quota_retry_after(provider, target, model, exc.retry_after_seconds)
+        self.resources.quota(key)
+        retry_after = self._resolve_quota_retry_after(provider, target, model, exc.retry_after_seconds, key)
         quota_key = self.cooldowns.quota_key(key, self._quota_group(provider, model))
         seconds = self.cooldowns.mark_exhausted(quota_key, retry_after)
         self.events.record("failover", f"'{quota_key}' quota exhausted, cooldown {seconds:.1f}s", level="warning")
@@ -945,19 +1038,26 @@ class ProviderRouter:
             return ProviderVerificationRequiredError("Account verification required. Check the panel.", provider=provider)
         return ProviderAuthenticationError(f"No authenticated {provider} accounts. Check the panel.", provider=provider)
 
+    def _codex_status(self, profile: CodexProfile) -> str | None:
+        return check_codex_login_status(
+            codex_home=profile.codex_home, cli_path=self.settings.codex_cli_path, raise_probe_errors=True,
+        )
+
     def _probe_profile_status(self, profile: CodexProfile, *, check_login: bool) -> CodexProfileStatus:
         logged_in: bool | None = None
         login_status: str | None = None
-        if check_login:
-            if profile.codex_home.is_dir():
-                login_status = check_codex_login_status(
-                    codex_home=profile.codex_home,
-                    cli_path=self.settings.codex_cli_path,
-                )
+        if check_login and profile.name not in self.active_logins("codex"):
+            key = codex_cooldown_key(profile.name)
+            self.health.bind(key, profile.created_at)
+            revision = self.health.revision(key)
+            try:
+                with self._probe_slots:
+                    login_status = self._codex_status(profile) if profile.codex_home.is_dir() else None
                 logged_in = bool(login_status)
-                self.health.observe_login(codex_cooldown_key(profile.name), logged_in)
+            except OSError as exc:
+                self.health.observe_login(key, None, revision=revision, timed_out=isinstance(exc, TimeoutError))
             else:
-                logged_in = False
+                self.health.observe_login(key, logged_in, revision=revision)
         remaining = round(self.cooldowns.remaining(codex_cooldown_key(profile.name)), 1)
         return CodexProfileStatus(
             profile=profile,
@@ -966,18 +1066,27 @@ class ProviderRouter:
             cooldown_seconds=remaining,
         )
 
-    def list_codex_profiles(self, *, check_login: bool = False) -> tuple[str | None, list[CodexProfileStatus]]:
+    def list_codex_profiles(self, *, check_login: bool = False, refresh_stale: bool = False) -> tuple[str | None, list[CodexProfileStatus]]:
         store = self._require_profile_store()
         profiles = store.list_profiles()
         active = store.get_active_profile()
-        return (
-            active.name if active else None,
-            [self._probe_profile_status(item, check_login=check_login) for item in profiles],
-        )
+
+        def inspect_profile(item: CodexProfile) -> CodexProfileStatus:
+            if refresh_stale and not check_login:
+                self._check_login("codex", item)
+            return self._probe_profile_status(item, check_login=check_login)
+
+        if (check_login or refresh_stale) and len(profiles) > 1:
+            with ThreadPoolExecutor(max_workers=3, thread_name_prefix="profile-status") as pool:
+                statuses = list(pool.map(inspect_profile, profiles))
+        else:
+            statuses = [inspect_profile(item) for item in profiles]
+        return active.name if active else None, statuses
 
     def create_codex_profile(self, name: str, *, activate: bool = False) -> CodexProfileStatus:
         store = self._require_profile_store()
         profile = store.create_profile(name, activate=activate)
+        self.health.bind(codex_cooldown_key(profile.name), profile.created_at)
         self.events.record("profile", f"Created Codex profile '{profile.name}'" + (" (activated)" if activate else ""))
         return self._probe_profile_status(profile, check_login=False)
 
@@ -1035,7 +1144,9 @@ class ProviderRouter:
     def delete_codex_profile(self, name: str, *, force: bool = False) -> CodexProfile:
         store = self._require_profile_store()
         with self._settings_lock:
-            self._guard_delete_locked("codex", normalize_profile_name(name), store.list_profiles(), force)
+            normalized = normalize_profile_name(name)
+            self.codex_login.before_delete(normalized)
+            self._guard_delete_locked("codex", normalized, store.list_profiles(), force)
             removed = store.delete_profile(name, force=force)
         self.health.forget(codex_cooldown_key(removed.name))
         with self._codex_lock:
@@ -1062,10 +1173,7 @@ class ProviderRouter:
         if include_usage:
             # 读取 `/usage` 走短命 CLI 进程，不启动 ACP，因此不应驱逐其他活跃 Profile 的长驻进程。
             target = self._get_or_create_agy_provider(profile, evict_others=False)
-            get_usage_fn = getattr(target, "get_usage", None)
-            if callable(get_usage_fn):
-                usage = get_usage_fn(force_refresh=force_usage)
-                self.health.observe_usage(agy_cooldown_key(profile.name), usage)
+            usage = self._read_agy_usage(agy_cooldown_key(profile.name), target, force_refresh=force_usage)
         elif inst is not None:
             cached_usage = getattr(inst, "_usage_cache", None)
             if isinstance(cached_usage, dict):
@@ -1097,6 +1205,7 @@ class ProviderRouter:
         store = self._require_agy_profile_store()
         prev_active = store.get_active_profile() if activate else None
         profile = store.create_profile(name, activate=activate, proxy_url=proxy_url)
+        self.health.bind(agy_cooldown_key(profile.name), profile.created_at)
         if prev_active is not None and prev_active.name != profile.name:
             self._close_agy_profile_process(prev_active.name, force=False)
         self.events.record("profile", f"Created AGY profile '{profile.name}'" + (" (activated)" if activate else ""))
@@ -1212,13 +1321,14 @@ class ProviderRouter:
         if self.health.reason(key) != "verification":
             raise ConflictError("该账号没有待处理的验证。", code="verification_not_pending")
         self._close_agy_profile_process(profile.name, force=False)
-        self.health.forget(key)
+        self.health.forget(key, clear_history=False)
         self.events.record("profile", f"Operator confirmed verification for '{key}'")
         return {"resumed": profile.name}
 
     def set_agy_profile_proxy(self, name: str, proxy_url: str) -> AgyProfileStatus:
         store = self._require_agy_profile_store()
         profile = store.set_proxy(name, proxy_url)
+        self.health.invalidate(agy_cooldown_key(profile.name))
         self._close_agy_profile_process(profile.name, force=True, evict=True)
         self.events.record(
             "profile",
@@ -1249,15 +1359,35 @@ class ProviderRouter:
         self.events.record("profile", f"Deleted AGY profile '{removed.name}'")
         return removed
 
-    def get_agy_usage(self, *, agy_profile: str | None = None, force_refresh: bool = False) -> dict[str, Any]:
+    def skip_agy_usage(self, key: str) -> bool:
+        return not self.health.has_history(key) or self.account_state(key) in ("logging_in", "verification")
+
+    def get_agy_usage(self, *, agy_profile: str | None = None, force_refresh: bool = False,
+                      automatic: bool = False) -> dict[str, Any]:
         requested = self._validate_requested_agy_profile(agy_profile)
         profile_name, target, _ = self._resolve_agy_target(requested, evict_others=False)
-        get_usage_fn = getattr(target, "get_usage", None)
-        if not callable(get_usage_fn):
-            return {"ok": False, "profile": profile_name, "error": "AGY usage probe is unavailable", "groups": []}
-        result = get_usage_fn(force_refresh=force_refresh)
-        self.health.observe_usage(agy_cooldown_key(profile_name), result)
-        return {**result, "profile": profile_name}
+        key = agy_cooldown_key(profile_name)
+        if automatic and self.skip_agy_usage(key):
+            return {"profile": profile_name, "ok": False, "groups": [], "skipped": True,
+                    "state": self.account_state(key)}
+        result = self._read_agy_usage(key, target, force_refresh=force_refresh)
+        return {**result, "profile": profile_name, "state": self.account_state(key)}
+
+    def _read_agy_usage(self, key: str, target: Any, *, force_refresh: bool) -> dict[str, Any]:
+        revision = self.health.revision(key)
+        get_usage = getattr(target, "get_usage", None)
+        try:
+            if callable(get_usage):
+                result = get_usage(force_refresh=force_refresh)
+            else:
+                result = {"ok": False, "error": "AGY usage probe is unavailable", "groups": []}
+        except TimeoutError:
+            result = {"ok": False, "timed_out": True, "error": "AGY usage timed out", "groups": []}
+        except Exception:
+            self.health.observe_login(key, None, revision=revision)
+            raise
+        self.health.observe_usage(key, result, revision=revision)
+        return result
 
     def _resolve_quota_retry_after(
         self,
@@ -1265,14 +1395,17 @@ class ProviderRouter:
         target: Any,
         chosen_model: str,
         raw_retry_after: float | None,
+        key: str,
     ) -> float | None:
         if raw_retry_after is not None:
             return raw_retry_after
+        # This is a response to a real upstream quota rejection. The reset
+        # deadline is needed even when the CLI login predates gateway history.
         if provider_name == "agy":
             get_usage_fn = getattr(target, "get_usage", None)
             if callable(get_usage_fn):
                 try:
-                    usage = get_usage_fn(force_refresh=True)
+                    usage = self._read_agy_usage(key, target, force_refresh=True)
                     return AgyProvider.extract_exhausted_reset_seconds(
                         usage, model=normalize_agy_model_name(chosen_model, self.settings.agy_model_aliases)
                     )
@@ -1316,6 +1449,12 @@ class ProviderRouter:
             raise BadRequestError("X-Codex-Profile is only valid on the Codex channel.", param="X-Codex-Profile")
         return self._validate_requested_agy_profile(agy_profile)
 
+    @staticmethod
+    def _pool_ready(rotation: dict[str, Any], active: str | None) -> bool:
+        if rotation["enabled"]:
+            return bool(rotation["available"])
+        return rotation["states"].get(active) == "verified"
+
     def readiness(self, *, include_rotation: bool = False) -> dict[str, Any]:
         rotations: dict[str, Any] = {}
         active_profile_name = agy_active_profile = None
@@ -1329,20 +1468,16 @@ class ProviderRouter:
             active = self.profile_store.get_active_profile()
             active_profile_name = active.name if active else None
             rotation = self._rotations["codex"]
-            if rotation.enabled:
-                members = rotation.ordered(profiles)
-                # Bound parallel CLI checks and reuse recent login results across panel polls.
-                if members:
-                    with ThreadPoolExecutor(max_workers=min(3, len(members))) as pool:
-                        list(pool.map(lambda profile: self._check_login("codex", profile), members))
+            members = rotation.ordered(profiles) if rotation.enabled else ([active] if active else [])
+            if members:
+                with ThreadPoolExecutor(max_workers=min(3, len(members))) as pool:
+                    list(pool.map(lambda profile: self._check_login("codex", profile), members))
             rotations["codex"] = self.rotation_status("codex", profiles)
-            if rotation.enabled:
-                codex_ready = bool(rotations["codex"]["available"])
-            elif active and not self.cooldowns.remaining_for(codex_cooldown_key(active.name)):
-                codex_ready = bool(self._get_or_create_codex_provider(active).is_available())
+            codex_ready = self._pool_ready(rotations["codex"], active_profile_name)
 
         if self._static_agy is not None:
-            agy_ready = bool(self._static_agy.is_available()) and not self.cooldowns.remaining_for("agy")
+            agy_ready = (self.health.state("agy") == "verified" and bool(self._static_agy.is_available())
+                         and not self.cooldowns.remaining_for("agy"))
             acp_count = int(bool(getattr(self._static_agy, "is_acp_running", lambda: False)()))
         else:
             with self._agy_lock:
@@ -1354,12 +1489,7 @@ class ProviderRouter:
             agy_active = self.agy_profile_store.get_active_profile()
             agy_active_profile = agy_active.name if agy_active else None
             rotations["agy"] = self.rotation_status("agy", agy_profiles)
-            agy_ready = bool(find_agy_executable(self.settings.agy_cli_path))
-            if rotations["agy"]["enabled"]:
-                agy_ready = agy_ready and bool(rotations["agy"]["available"])
-            else:
-                agy_ready = agy_ready and bool(agy_active and agy_active.home_dir.is_dir()
-                                               and not self.cooldowns.remaining_for(agy_cooldown_key(agy_active.name)))
+            agy_ready = self._pool_ready(rotations["agy"], agy_active_profile)
         checks = {
             "codex": codex_ready,
             "agy": agy_ready,
@@ -1506,9 +1636,10 @@ class ProviderRouter:
         attempts: list[dict[str, Any]] = []
         active_tools = tools_are_active(tools, tool_choice)
         custom_names = frozenset(tool.name for tool in tools if tool.kind == "custom")
-        with gate.slot():
+        with gate.slot(attempts):
             for profile_name, target, cooldown_key in self._targets(provider, requested_profile, attempts, chosen_model):
                 try:
+                    gate.upstream_call()
                     result: ChatResult = target.chat(
                         ChatRequest(
                             messages=messages,
@@ -1547,14 +1678,16 @@ class ProviderRouter:
                         reasoning=result.reasoning,
                     )
                 except ProviderQuotaExceededError as exc:
+                    gate.upstream_error(exc)
                     self._mark_quota(provider, chosen_model, profile_name, target, cooldown_key, exc, attempts)
                 except Exception as exc:
+                    gate.upstream_error(exc)
                     self.stats.record(cooldown_key, success=False)
                     if self._account_failure(provider, profile_name, cooldown_key, exc, attempts, pinned=requested_profile):
                         continue
                     self.events.record("error", f"Chat failed on '{cooldown_key}': {str(exc)[:180]}", level="error")
                     raise
-        raise self._exhausted(attempts, provider, chosen_model)
+            raise self._exhausted(attempts, provider, chosen_model)
 
     def stream_chat(
         self,
@@ -1577,7 +1710,7 @@ class ProviderRouter:
         requested_profile = self._selected_profile(provider, codex_profile, agy_profile)
         gate = self.gates[provider]["text"]
         attempts: list[dict[str, Any]] = []
-        gate.acquire()
+        ticket = gate.acquire()
         handed_off = False
         try:
             for profile_name, target, cooldown_key in self._targets(provider, requested_profile, attempts, chosen_model):
@@ -1595,6 +1728,7 @@ class ProviderRouter:
                     AcpUsage() if isinstance(target, (AgyProvider, CodexProvider)) else None
                 )
                 try:
+                    gate.upstream_call()
                     if isinstance(target, AgyProvider):
                         raw_stream = target.stream_chat(request, usage_out=usage_box, include_thoughts=include_thoughts)
                     elif isinstance(target, CodexProvider):
@@ -1606,9 +1740,11 @@ class ProviderRouter:
                 except StopIteration:
                     first_raw = StreamDelta("text", "") if include_thoughts else ""
                 except ProviderQuotaExceededError as exc:
+                    gate.upstream_error(exc)
                     self._mark_quota(provider, chosen_model, profile_name, target, cooldown_key, exc, attempts)
                     continue
                 except Exception as exc:
+                    gate.upstream_error(exc)
                     self.stats.record(cooldown_key, success=False)
                     if self._account_failure(provider, profile_name, cooldown_key, exc, attempts, pinned=requested_profile):
                         continue
@@ -1655,10 +1791,12 @@ class ProviderRouter:
                                 yield normalized
                         succeeded = True
                     except ProviderQuotaExceededError as exc:
+                        gate.upstream_error(exc)
                         # The client has already received this stream. Cool down future requests without replay.
                         self._mark_quota(provider, chosen_model, profile_name, target, stats_key, exc, None)
                         raise
                     except Exception as exc:
+                        gate.upstream_error(exc)
                         self._account_failure(provider, profile_name, stats_key, exc)
                         raise
                     finally:
@@ -1669,7 +1807,7 @@ class ProviderRouter:
                             pt, ct = usage_fn() if usage_fn is not None else (0, 0)
                             self.stats.record(stats_key, success=succeeded, prompt_tokens=pt, completion_tokens=ct)
                         finally:
-                            gate.release()
+                            gate.release(ticket, success=succeeded, attempts=attempts)
 
                 chunks = _chained()
                 next(chunks)
@@ -1686,7 +1824,7 @@ class ProviderRouter:
             raise self._exhausted(attempts, provider, chosen_model)
         finally:
             if not handed_off:
-                gate.release()
+                gate.release(ticket, success=False, attempts=attempts)
 
     def generate_image(
         self,
@@ -1705,9 +1843,10 @@ class ProviderRouter:
         requested_profile = self._selected_profile(provider, codex_profile, agy_profile)
         gate = self.gates[provider]["image"]
         attempts: list[dict[str, Any]] = []
-        with gate.slot():
+        with gate.slot(attempts):
             for profile_name, target, cooldown_key in self._targets(provider, requested_profile, attempts, chosen_model, image=True):
                 try:
+                    gate.upstream_call()
                     result: ImageResult = target.generate_image(
                         ImageRequest(
                             prompt=prompt,
@@ -1730,11 +1869,13 @@ class ProviderRouter:
                         profile=profile_name,
                     )
                 except ProviderQuotaExceededError as exc:
+                    gate.upstream_error(exc)
                     self._mark_quota(provider, chosen_model, profile_name, target, cooldown_key, exc, attempts)
                 except Exception as exc:
+                    gate.upstream_error(exc)
                     self.stats.record(cooldown_key, success=False)
                     if self._account_failure(provider, profile_name, cooldown_key, exc, attempts, pinned=requested_profile):
                         continue
                     self.events.record("error", f"Image failed on '{cooldown_key}': {str(exc)[:180]}", level="error")
                     raise
-        raise self._exhausted(attempts, provider, chosen_model)
+            raise self._exhausted(attempts, provider, chosen_model)

@@ -326,6 +326,7 @@ class CodexProvider:
         working_directory: Path,
         prompt_text: str,
         timeout_seconds: float,
+        on_timeout_stdout: Callable[[str], None] | None = None,
     ) -> tuple[int, str, str]:
         env = cli_environment()
         env["CODEX_HOME"] = str(self.codex_home)
@@ -347,6 +348,9 @@ class CodexProvider:
             except subprocess.TimeoutExpired:
                 kill_process_tree(process)
                 wait_safely(process)
+                if on_timeout_stdout is not None:
+                    stdout_file.seek(0)
+                    on_timeout_stdout(stdout_file.read(_MAX_STDOUT_BYTES).decode("utf-8", errors="replace"))
                 raise ProviderTimeoutError(
                     f"Codex CLI timed out after {timeout_seconds:.0f}s",
                     provider=self.name,
@@ -704,12 +708,30 @@ class CodexProvider:
                 enable_image_generation=True,
                 source_images=resolved_sources,
             )
-            returncode, stdout_text, stderr_text = self._run_exec_buffered(
-                command,
-                working_directory=working_directory,
-                prompt_text=prompt_text,
-                timeout_seconds=self.image_timeout_seconds,
-            )
+            timeout_stdout: list[str] = []
+            try:
+                returncode, stdout_text, stderr_text = self._run_exec_buffered(
+                    command,
+                    working_directory=working_directory,
+                    prompt_text=prompt_text,
+                    timeout_seconds=self.image_timeout_seconds,
+                    on_timeout_stdout=timeout_stdout.append,
+                )
+            except ProviderTimeoutError:
+                events = _CodexEvents()
+                for chunk in timeout_stdout:
+                    for line in chunk.splitlines():
+                        parsed = _parse_event_line(line)
+                        if parsed is not None:
+                            _apply_event(events, parsed)
+                session_dir = self._session_artifact_dir(events.thread_id)
+                artifact = self._find_artifact(session_dir, working_directory)
+                if artifact is not None and on_failure_artifact is not None:
+                    try:
+                        on_failure_artifact(artifact)
+                    except OSError:
+                        pass
+                raise
             events = _CodexEvents()
             for line in stdout_text.splitlines():
                 parsed = _parse_event_line(line)

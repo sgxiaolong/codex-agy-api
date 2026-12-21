@@ -120,6 +120,36 @@ class CodexProviderTests(unittest.TestCase):
             self.assertEqual(result.size, (300, 300))
             self.assertFalse((home / "generated_images" / "tid-123").exists())
 
+    def test_generate_image_timeout_cleans_thread_artifact_only(self) -> None:
+        payload = _png((128, 128), "red")
+        payload_hex = payload.hex()
+        script = (
+            "import json, os, pathlib, sys, time\n"
+            "sys.stdin.buffer.read()\n"
+            "print(json.dumps({'type': 'thread.started', 'thread_id': 'tid-timeout'}), flush=True)\n"
+            "out = pathlib.Path(os.environ['CODEX_HOME']) / 'generated_images' / 'tid-timeout' / 'exec-1.png'\n"
+            "out.parent.mkdir(parents=True, exist_ok=True)\n"
+            f"out.write_bytes(bytes.fromhex({payload_hex!r}))\n"
+            "time.sleep(5)\n"
+        )
+        captured_bytes: list[bytes] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            sibling = home / "generated_images" / "tid-other" / "keep.png"
+            sibling.parent.mkdir(parents=True, exist_ok=True)
+            sibling.write_bytes(b"keep")
+            provider = CodexProvider(codex_home=home, image_timeout_seconds=0.5)
+            p1, p2 = self._patch_popen(script)
+            with p1, p2, self.assertRaises(ProviderTimeoutError):
+                provider.generate_image(
+                    ImageRequest(prompt="a red circle", model="gpt-6.1-sol"),
+                    on_failure_artifact=lambda path: captured_bytes.append(path.read_bytes()),
+                )
+            self.assertEqual(captured_bytes, [payload])
+            self.assertFalse((home / "generated_images" / "tid-timeout").exists())
+            self.assertTrue(sibling.is_file())
+            self.assertEqual(active_process_count(), 0)
+
     def test_quota_and_timeout_and_catalog_gating(self) -> None:
         quota_script = (
             "import json, sys\n"

@@ -98,6 +98,7 @@ class AccountPatrolTests(unittest.TestCase):
             )
             for name in agy_map:
                 router.create_agy_profile(name, activate=(name == "a-ok"))
+                router.health.observe_login(f"agy:{name}", True)
             # 先把 a-ok 缓存在 router 内，验证巡检不会因 agy_max_active_acp_profiles=1 驱逐它
             router._get_or_create_agy_provider(astore.get_profile("a-ok"), evict_others=False)
 
@@ -108,7 +109,7 @@ class AccountPatrolTests(unittest.TestCase):
 
             codex_states = {"c-ok": "Logged in using ChatGPT", "c-out": None}
 
-            def _fake_codex_login(*, codex_home: Path, cli_path: str = "codex") -> str | None:
+            def _fake_codex_login(*, codex_home: Path, cli_path: str = "codex", **kwargs) -> str | None:
                 return codex_states.get(codex_home.name)
 
             patrol = AccountPatrolManager(router=router, interval_hours=6.0)
@@ -116,12 +117,12 @@ class AccountPatrolTests(unittest.TestCase):
                 "codex_agy_api.router.check_codex_login_status", side_effect=_fake_codex_login
             ):
                 r1 = patrol.run_now(trigger="scheduled")
-                self.assertEqual(r1["summary"], {"total": 7, "ok": 3, "issues": 4})
+                self.assertEqual(r1["summary"], {"total": 7, "ok": 3, "issues": 3, "waiting": 1})
                 by_key = {item["key"]: item for item in r1["results"]}
                 self.assertEqual(by_key["agy:a-ok"]["status"], "ok")
                 self.assertEqual(by_key["agy:a-empty"]["status"], "exhausted")
                 self.assertTrue(by_key["agy:a-empty"]["ok"])
-                self.assertEqual(by_key["agy:a-auth"]["status"], "unauthenticated")
+                self.assertEqual(by_key["agy:a-auth"]["status"], "expired")
                 self.assertEqual(router.health.reason("agy:a-auth"), "login")
                 self.assertEqual(router.health.reason("codex:c-out"), "login")
                 self.assertIsNone(router.health.reason("agy:a-err"))
@@ -147,7 +148,7 @@ class AccountPatrolTests(unittest.TestCase):
                     "groups": [{"name": "Gemini Models", "buckets": [{"window": "5h", "remaining_fraction": 0.9}]}],
                 }
                 r3 = patrol.run_now(trigger="scheduled")
-                self.assertEqual(r3["summary"]["issues"], 3)
+                self.assertEqual(r3["summary"]["issues"], 2)
                 recent_msgs = [e["message"] for e in router.events.recent(limit=20, category="patrol")]
                 self.assertTrue(any("Patrol [agy:a-err] recovered" in m for m in recent_msgs))
 
@@ -166,6 +167,7 @@ class AccountPatrolTests(unittest.TestCase):
                 patrol_interval_hours=6.0,
             )
             router = ProviderRouter(settings, agy=slow_agy, agy_profiles_supported=False)
+            router.health.observe_login("agy", True)
             patrol = AccountPatrolManager(router=router, interval_hours=6.0)
 
             first_holder: dict[str, Any] = {}

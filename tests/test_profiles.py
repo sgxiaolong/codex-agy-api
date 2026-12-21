@@ -210,6 +210,8 @@ class CodexProfileRoutingAndApiTests(unittest.TestCase):
     def test_requires_explicit_profile_for_codex_but_allows_agy(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             _, router, client, providers, agy = self._build_env(tmp)
+            self.assertEqual(client.get("/readiness").status_code, 503)
+            router.health.observe_usage("agy", {"ok": True, "authenticated": True})
             ready = client.get("/readiness")
             self.assertEqual(ready.status_code, 200)
             self.assertFalse(ready.json()["checks"]["codex"])

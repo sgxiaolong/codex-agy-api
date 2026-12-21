@@ -15,3 +15,7 @@ docs/
 dist/
 build/
 *.egg-info/
+
+# Local deployment material
+/deploy/
+/ops/

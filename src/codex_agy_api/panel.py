@@ -227,7 +227,7 @@ class PanelAuthManager:
         with self._lock:
             self._sessions.pop(token, None)
 
-    def change_password(self, current_password: str, new_password: str, *, keep_token: str | None) -> None:
+    def change_password(self, current_password: str, new_password: str, *, keep_token: str | None) -> list[str]:
         if self._env_password:
             raise BadRequestError("Panel password is set via PANEL_PASSWORD env var; change it in .env instead.")
         if len(new_password or "") < _MIN_PASSWORD_LENGTH:
@@ -239,6 +239,7 @@ class PanelAuthManager:
             self._using_initial_password = False
             self._persist_hash_locked()
             # 改密后吊销除当前会话外的全部旧会话。
+            revoked = [token for token in self._sessions if token != keep_token]
             if keep_token and keep_token in self._sessions:
                 expiry = self._sessions[keep_token]
                 self._sessions = {keep_token: expiry}
@@ -246,6 +247,7 @@ class PanelAuthManager:
                 self._sessions.clear()
         if self.initial_password_file is not None:
             self.initial_password_file.unlink(missing_ok=True)
+        return revoked
 
 
 class _LoginBody(BaseModel):
@@ -462,7 +464,10 @@ def build_panel_router(
         csrf_err = _check_csrf(request)
         if csrf_err is not None:
             return csrf_err
-        auth.logout(request.cookies.get(SESSION_COOKIE_NAME))
+        session = request.cookies.get(SESSION_COOKIE_NAME)
+        auth.logout(session)
+        if session:
+            router.codex_login.close(session)
         resp = JSONResponse(content={"authenticated": False})
         resp.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
         return resp
@@ -472,11 +477,13 @@ def build_panel_router(
         denied = _require_auth(request)
         if denied is not None:
             return denied
-        auth.change_password(
+        revoked = auth.change_password(
             body.current_password,
             body.new_password,
             keep_token=request.cookies.get(SESSION_COOKIE_NAME),
         )
+        for session in revoked:
+            router.codex_login.close(session)
         router.events.record("system", "Web panel password updated")
         return {"ok": True, "using_initial_password": False}
 
@@ -492,6 +499,11 @@ def build_panel_router(
             "version": __version__,
             "readiness": readiness,
             "stats": stats,
+            "resources": router.resources.snapshot(),
+            "performance": {
+                name: {kind: gate.performance() for kind, gate in gates.items()}
+                for name, gates in router.gates.items()
+            },
             "update": update_info,
             "patrol": patrol.status() if patrol is not None else None,
             "config": {
@@ -635,17 +647,20 @@ def build_panel_router(
         return {"removed": removed}
 
     @panel.get("/panel/api/profiles")
-    async def panel_list_profiles(request: Request, check_login: bool = False):
+    async def panel_list_profiles(request: Request, check_login: bool = False, refresh_stale: bool = False):
         denied = _require_auth(request)
         if denied is not None:
             return denied
         if router.profile_store is None:
             return {"enabled": False, "active_profile": None, "profiles_dir": None, "profiles": []}
-        active, items = await run_in_threadpool(router.list_codex_profiles, check_login=check_login)
+        active, items = await run_in_threadpool(
+            router.list_codex_profiles, check_login=check_login, refresh_stale=refresh_stale
+        )
         return {
             "enabled": True,
             "active_profile": active,
             "profiles_dir": str(router.profile_store.profiles_dir),
+            "login_in_progress": router.codex_login.active_profiles(),
             "rotation": router.rotation_status("codex", [item.profile for item in items]),
             "profiles": [_serialize_profile(item) for item in items],
         }
@@ -674,6 +689,40 @@ def build_panel_router(
         activated, prev_name = await run_in_threadpool(router.activate_next_codex_profile)
         return {"previous_profile": prev_name, "profile": _serialize_profile(activated)}
 
+    def _codex_login(request: Request, name: str, action: str) -> JSONResponse:
+        denied = _require_auth(request)
+        if denied is not None:
+            return denied
+        session = request.cookies[SESSION_COOKIE_NAME]
+        if action == "start":
+            result = router.start_codex_login(name, session)
+            if not auth.is_authenticated(session):
+                router.codex_login.close(session)
+                return JSONResponse(status_code=401, content={"error": "Session ended"})
+        elif action == "force-cancel":
+            result = router.codex_login.force_cancel(name)
+            if result["state"] == "cancelled":
+                router.events.record("profile", f"Administrator cancelled Codex login for '{result['profile']}'")
+        else:
+            result = router.codex_login.status(name, session, cancel=action == "cancel")
+        return JSONResponse(result, headers={"Cache-Control": "private, no-store", "Vary": "Cookie"})
+
+    @panel.post("/panel/api/profiles/{name}/login/start")
+    def start_codex_login(request: Request, name: str):
+        return _codex_login(request, name, "start")
+
+    @panel.get("/panel/api/profiles/{name}/login/status")
+    def codex_login_status(request: Request, name: str):
+        return _codex_login(request, name, "status")
+
+    @panel.post("/panel/api/profiles/{name}/login/cancel")
+    def cancel_codex_login(request: Request, name: str):
+        return _codex_login(request, name, "cancel")
+
+    @panel.post("/panel/api/profiles/{name}/login/force-cancel")
+    def force_cancel_codex_login(request: Request, name: str):
+        return _codex_login(request, name, "force-cancel")
+
     @panel.post("/panel/api/profiles/{name}/activate")
     async def panel_activate_profile(request: Request, name: str):
         denied = _require_auth(request)
@@ -697,6 +746,7 @@ def build_panel_router(
             return denied
         return await run_in_threadpool(
             router.get_agy_usage,
+            automatic=not force_refresh,
             agy_profile=profile or None,
             force_refresh=force_refresh,
         )
@@ -848,13 +898,7 @@ def build_panel_router(
         if login_manager is None:
             return JSONResponse(status_code=503, content={"error": "AGY login manager is unavailable"})
         normalized = name.strip().lower()
-        snap = await run_in_threadpool(login_manager.finish, normalized, body.code)
-        if snap.get("done") and snap.get("returncode") == 0:
-            # 清除旧的 `/usage` 缓存并记录事件（绝不记录授权码或回调 URL）。
-            await run_in_threadpool(router._close_agy_profile_process, normalized, force=False)
-            router.health.observe_login(f"agy:{normalized}", True)
-            router.events.record("profile", f"Completed official AGY login for '{normalized}'")
-        return snap
+        return await run_in_threadpool(login_manager.finish, normalized, body.code)
 
     @panel.post("/panel/api/agy/profiles/{name}/login/cancel")
     async def panel_agy_login_cancel(request: Request, name: str):

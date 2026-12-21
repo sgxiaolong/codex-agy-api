@@ -887,7 +887,7 @@ class AgyProvider:
             detail = (stderr_text or stdout_text or "").strip()[:240]
             raise ValueError(detail or "Invalid /usage output")
         raw_groups = ((envelope.get("command") or {}).get("data") or {}).get("groups")
-        if not isinstance(raw_groups, list) or not raw_groups:
+        if process.returncode != 0 or envelope.get("error") or not isinstance(raw_groups, list) or not raw_groups:
             detail = str(envelope.get("error") or envelope.get("response") or stderr_text or "No quota data").strip()[:240]
             raise ValueError(detail)
 
@@ -924,6 +924,8 @@ class AgyProvider:
                     "buckets": buckets,
                 }
             )
+        if not any(group["buckets"] for group in groups):
+            raise ValueError("No valid quota buckets in AGY /usage output")
         return {
             "ok": True,
             "authenticated": True,
@@ -948,7 +950,8 @@ class AgyProvider:
             message = str(exc).strip()[:260]
             fresh = {
                 "ok": False,
-                "authenticated": not is_auth_message(message),
+                "timed_out": isinstance(exc, TimeoutError),
+                "authenticated": False if is_auth_message(message) else None,
                 "updated_at": datetime.now(timezone.utc).isoformat(),
                 "cached": False,
                 "groups": [],
